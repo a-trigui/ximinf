@@ -24,7 +24,9 @@ dependencies = [
     "joblib",
     "seaborn",
     "scipy",
-    "blackjax"
+    "blackjax",
+    "getdist",
+    "ipython"
 ]
 keywords = ["cosmology", "supernovae", "simulation based inference"]
 classifiers = [

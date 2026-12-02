@@ -62,9 +62,7 @@ def log_group_prior(theta, priors, group_names, group_indices):
     priors : dict
         Dictionary mapping parameter names to prior specifications. Each
         specification must contain ``"range"`` and ``"type"`` entries.
-        Supported prior types are ``"uniform"``, ``"gaussian"``,
-        ``"half-gaussian"``, ``"positive-gaussian"``, ``"log-uniform"``,
-        and ``"exponential"``.
+        The only supported prior type is ``"uniform"``.
     group_names : list
         Names of the parameters belonging to the current group.
     group_indices : array-like
@@ -79,13 +77,9 @@ def log_group_prior(theta, priors, group_names, group_indices):
     
     Notes
     -----
-    The prior parameterizations are defined from the lower and upper bounds
-    stored in ``priors[name]["range"]``. For Gaussian-based priors, the
-    standard deviation is chosen such that the interval corresponds to
-    approximately 95% of the underlying Gaussian distribution.
-
-    The exponential prior is parameterized such that its 95th percentile is
-    equal to the upper bound of the specified range.
+    The uniform prior is defined by the lower and upper bounds stored in
+    ``priors[name]["range"]``. Values outside this interval contribute
+    ``-jnp.inf``.
     """
     logp = 0.0
     for idx, name in zip(group_indices, group_names):

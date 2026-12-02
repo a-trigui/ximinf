@@ -221,3 +221,12 @@ plots/
 
 3_test_nn_tarp-cosmologix.ipynb
 9_epistemic_uncertainties.ipynb
+
+opencode*
+papers
+
+AGENTS.md
+MEMORY.md
+opencode.jsonc
+
+.opencode/

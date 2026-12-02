@@ -316,7 +316,7 @@ def plot_HD(
         edgecolor='black'
     )
 
-    ax_inset.set_xlabel(r'$c$')
+    ax_inset.set_xlabel(r'Colour $c$')
     ax_inset.set_yticks([])
     ax_inset.set_frame_on(False)
 
@@ -474,7 +474,7 @@ def plot_residuals(data_filt, params, global_param_names, mask):
         edgecolor='k'
     )
     axes[1].set_title('Magnitude vs Color', fontsize=14)
-    axes[1].set_xlabel('Color (c)', fontsize=12)
+    axes[1].set_xlabel('Colour (c)', fontsize=12)
     axes[1].set_ylabel('Observed Magnitude', fontsize=12)
     cbar2 = plt.colorbar(sc2, ax=axes[1])
     cbar2.set_label('Stretch x1', fontsize=12)

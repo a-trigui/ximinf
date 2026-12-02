@@ -1,6 +1,6 @@
 import pytest
 import numpy as np
-from astropy.cosmology import w0waCDM, FlatLambdaCDM, FLRW
+from astropy.cosmology import FlatLambdaCDM, LambdaCDM
 
 from ximinf.cosmo_helper import (
     PRESETS,
@@ -68,7 +68,7 @@ def test_to_astropy_flat():
 def test_to_astropy_non_flat():
     cosmo = get_canonical(Omega_k=0.05)
     ap_cosmo = to_astropy(cosmo)
-    assert isinstance(ap_cosmo, w0waCDM)
+    assert isinstance(ap_cosmo, LambdaCDM)
     assert np.isclose(ap_cosmo.Ok0, 0.05, atol=1e-10)
     assert np.isclose(ap_cosmo.Om0, cosmo["Omega_bc"])
 

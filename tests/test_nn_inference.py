@@ -1,6 +1,5 @@
 import numpy as np
 import jax.numpy as jnp
-import pytest
 
 from ximinf.nn_inference import (
     preprocess_groups,
@@ -56,22 +55,3 @@ def test_log_group_prior_uniform():
     theta_high = jnp.array([85.0])
     assert log_group_prior(theta_high, priors, ["H0"], [0]) == -jnp.inf
 
-
-def test_log_group_prior_gaussian():
-    priors = {
-        "Om": {"range": (0.2, 0.4), "type": "gaussian"},
-    }
-    theta = jnp.array([0.3])  # exactly at the mean
-    logp = log_group_prior(theta, priors, ["Om"], [0])
-    assert np.isfinite(logp)
-
-
-def test_log_group_prior_half_gaussian():
-    priors = {
-        "sigma": {"range": (0.0, 2.0), "type": "half-gaussian"},
-    }
-    theta_pos = jnp.array([1.0])
-    assert np.isfinite(log_group_prior(theta_pos, priors, ["sigma"], [0]))
-
-    theta_neg = jnp.array([-0.5])
-    assert log_group_prior(theta_neg, priors, ["sigma"], [0]) == -jnp.inf

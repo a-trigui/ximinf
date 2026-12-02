@@ -2,7 +2,10 @@
 import skysurvey
 import numpy as np
 import pandas as pd
-from pyDOE import lhs  # LHS sampler
+try:
+    from pyDOE import lhs  # PyDOE < 1.8 (legacy module name)
+except ImportError:  # PyDOE >= 1.8 ships as `pydoe`
+    from pydoe import lhs
 from scipy.special import erfinv, erf
 import scipy.special as sci_spe
 from modeldag.tools import apply_gaussian_noise
