@@ -23,16 +23,18 @@ Install **ximinf** with pip:
 
    pip install ximinf
 
-Then import the package in your python files:
+The top-level ``ximinf`` package exports nothing, so import the submodules
+you need explicitly:
 
 .. code-block:: python
 
-   import ximinf
+   from ximinf import generate_sim, data_helper, nn_train, nn_io, nn_inference, nn_test
 
 Examples
 --------
 
-A complete pipeline can be found in the notebook folder.
+A complete pipeline can be found in the ``notebooks/`` folder, to be run in
+order from the ``notebooks/`` directory.
 
 
 API Reference
@@ -43,7 +45,12 @@ API Reference
     :undoc-members:
     :show-inheritance:
 
-.. automodule:: ximinf.nn_inference
+.. automodule:: ximinf.data_helper
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+.. automodule:: ximinf.cosmo_helper
     :members:
     :undoc-members:
     :show-inheritance:
@@ -53,7 +60,22 @@ API Reference
     :undoc-members:
     :show-inheritance:
 
+.. automodule:: ximinf.nn_io
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+.. automodule:: ximinf.nn_inference
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
 .. automodule:: ximinf.nn_test
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+.. automodule:: ximinf.plots
     :members:
     :undoc-members:
     :show-inheritance:

@@ -5,7 +5,13 @@ import astropy.units as u
 # from astropy.cosmology import FlatLambdaCDM, LambdaCDM
 
 """
-Unified cosmology interface for cosmologix and astropy — LambdaCDM only.
+Unified cosmology interface for cosmologix and astropy.
+
+:func:`get_canonical` returns canonical dictionaries validated as LambdaCDM
+(``w=-1``, ``wa=0``). The translators below (:func:`to_astropy`,
+:func:`distmod`) additionally support general ``w``/``wa`` and curvature for
+hand-built dictionaries or parameter overrides (e.g. when ``w`` or ``H0`` is
+sampled in :func:`ximinf.generate_sim.simulate_one`).
 
 cosmologix format (from parameters.get_cosmo_params, e.g. Planck18):
     {'Tcmb': 2.7255, 'Omega_bc': 0.31315017687047186, 'H0': 67.37,

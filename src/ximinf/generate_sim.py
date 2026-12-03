@@ -387,9 +387,71 @@ def run_simulations(
     malmquist=False,
     min_tasks_per_worker=20,   # below this, a worker gets a single task
     reserved_threads=4,        # threads kept for the main process
-    **simulate_kwargs,   # e.g. cosmo=...
+    **simulate_kwargs,   # extra kwargs forwarded to simulate_one (e.g. out_df=True)
 ):
-    
+    """
+    Run parallel multi-survey simulations and group the results per simulation.
+
+    For each of the ``N_total`` parameter tuples in ``params_dict``, one task
+    per survey in ``surveys`` is created, each with an independent child seed
+    spawned from ``child_seeds[i]`` so that different surveys never receive
+    identical random draws. Tasks are executed with ``joblib.Parallel`` and
+    the results are regrouped by simulation index.
+
+    Parameters
+    ----------
+    params_dict : dict
+        Mapping from parameter names to arrays of length ``N_total``, as
+        returned by :func:`scan_params`. Entry ``i`` of each array configures
+        simulation ``i``.
+    N_total : int
+        Number of parameter tuples (simulations).
+    columns : sequence of str
+        Data columns to keep from each simulated dataset.
+    default_params : dict
+        Default simulation parameters, used as fallback for survey-specific
+        selection parameters (``cut_loc_*`` / ``cut_scale_*``) when
+        ``malmquist=True``.
+    SIMULATION_MODEL : dict
+        Base ``skysurvey`` model configuration passed to
+        :func:`simulate_one`.
+    cosmology : dict
+        Canonical cosmology dictionary (e.g. from
+        :func:`ximinf.cosmo_helper.get_canonical`).
+    noise_model : dict or None
+        Error model forwarded as ``errormodel`` to :func:`simulate_one`;
+        ``None`` disables the Gaussian noise step.
+    child_seeds : sequence
+        ``N_total`` seed values; entry ``i`` is spawned into one child seed
+        per survey for simulation ``i``.
+    num_threads : int
+        Total number of threads available to joblib.
+    surveys : dict
+        Mapping of survey tags to configurations, e.g.
+        ``{"ZTF": {"M": 1000, "z_max": 0.06}, "LSST": {...}}``.
+    draw_errors : bool, optional
+        Forwarded to :func:`simulate_one`. Default is ``True``.
+    malmquist : bool, optional
+        Forwarded to :func:`simulate_one`. Default is ``False``.
+    min_tasks_per_worker : int, optional
+        Below this number of tasks per worker, a single worker is used.
+        Default is 20.
+    reserved_threads : int, optional
+        Threads kept for the main process when computing the worker count.
+        Default is 4.
+    **simulate_kwargs
+        Extra keyword arguments forwarded to :func:`simulate_one`
+        (e.g. ``out_df=True``).
+
+    Returns
+    -------
+    list of dict
+        One dictionary per simulation (length ``N_total``), mapping column
+        names to NumPy arrays concatenated across surveys, plus a
+        ``"survey"`` column of 1-based integer survey ids following the
+        order of ``surveys``. Columns not present in every survey are
+        dropped with a warning.
+    """
     tasks = []
     for i in range(N_total):
         # independent stream per survey, so surveys aren't given identical random draws

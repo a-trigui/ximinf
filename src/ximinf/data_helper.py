@@ -347,8 +347,12 @@ def load_simulation(sim_dir, file_name="simulation.h5"):
     Parameters
     ----------
     sim_dir : pathlib.Path or str
-        Directory containing the ``simulations.h5`` file produced by
+        Directory containing the HDF5 file produced by
         :func:`save_simulation`.
+
+    file_name : str, optional
+        Name of the HDF5 file inside ``sim_dir``. Default is
+        ``"simulation.h5"``.
 
     Returns
     -------
@@ -368,7 +372,7 @@ def load_simulation(sim_dir, file_name="simulation.h5"):
     Raises
     ------
     FileNotFoundError
-        If ``simulations.h5`` does not exist in ``sim_dir``.
+        If ``sim_dir / file_name`` does not exist.
 
     Notes
     -----
