@@ -4,26 +4,30 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ximinf"
-version = "0.0.221"
+version = "0.0.222"
 description = "Simulation Based Inference of Cosmological parameters in Jax using type Ia supernovae. "
 readme = "README.md"
-requires-python = ">=3.10"
+# numpy 2.3 (the verified stack) has Requires-Python >= 3.11, so 3.10 cannot
+# be supported while depending on it.
+requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 authors = [
     {name = "Adam Trigui", email = "a.trigui@ip2i.in2p3.fr"}
 ]
 dependencies = [
-    # Pinned to the verified working stack (2026-12-03): flax>=0.11 breaks the NNX
-    # API used in nn_train.py / notebooks/nn_config.py (nnx.Optimizer requires wrt=,
-    # Optimizer.update requires (model, grads), plain lists of modules are rejected
-    # as static attributes), and flax 0.10.x needs jax 0.6.x / numpy 2.3.x.
-    "numpy==2.3.0",
-    "jax==0.6.0",
-    "flax==0.10.6",
-    "optax==0.2.4",
-    "blackjax==1.2.5",
-    "scipy==1.15.2",
-    "h5py==3.13.0",
+    # Bounded ranges around the verified working stack (2026-12-03); the exact
+    # pins live in constraints.txt for reproducible installs. flax>=0.11 breaks
+    # the NNX API used in nn_train.py / notebooks/nn_config.py (nnx.Optimizer
+    # requires wrt=, Optimizer.update requires (model, grads), plain lists of
+    # modules are rejected as static attributes), and flax 0.10.x needs
+    # jax 0.6.x / numpy 2.3.x.
+    "numpy>=2.3,<2.4",
+    "jax>=0.6,<0.7",
+    "flax>=0.10.6,<0.11",
+    "optax>=0.2.4,<0.3",
+    "blackjax>=1.2.5,<1.3",
+    "scipy>=1.15.2,<1.16",
+    "h5py>=3.13,<4",
     "pandas>=2",
     "skysurvey",
     "skysurvey-sniapop",
@@ -34,7 +38,9 @@ dependencies = [
     "getdist",
     "cosmologix",
     "matplotlib",
-    "IPython"
+    "IPython",
+    # imported directly in generate_sim.py; was only transitive via skysurvey
+    "modeldag>=0.11.1",
 ]
 keywords = ["cosmology", "supernovae", "simulation based inference"]
 classifiers = [
@@ -54,9 +60,9 @@ notebooks = ["jupyter", "matplotlib"]
 
 docs = [
     "sphinx>=7.0",
-    "sphinx_rtd_theme>=2.0",
+    "sphinx_rtd_theme>=3.0.2",
     "myst-parser>=2.0",  # to allow Markdown
-    "sphinx-autodoc-typehints>=2.0",
+    "sphinx-autodoc-typehints>=3.5.0",
 ]
 
 [tool.pytest.ini_options]

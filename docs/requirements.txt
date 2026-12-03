@@ -1,11 +1,8 @@
-# Documentation tooling only — the scientific stack is pinned in
-# pyproject.toml (verified working versions) and pulled in via `-e .` below.
-# Do not re-add version ranges for numpy/jax/flax here: they conflict with the
-# package metadata and drift out of sync (flax>=0.11 also breaks the NNX API).
-sphinx
-myst-parser
-sphinx-autodoc-typehints>=3.5.0
-sphinx_rtd_theme>=3.0.2
-ztfidr
-
--e .
+# Documentation build requirements: just the package with its [docs] extra.
+# The scientific stack is declared ONLY in pyproject.toml — do not re-add version
+# ranges for numpy/jax/flax/... here. This file is resolved together with the
+# editable install in a single pip invocation, and conflicting pins (e.g.
+# numpy<2 here vs numpy>=2.3 in pyproject.toml) fail the whole resolution with
+# ResolutionImpossible (this is what broke the CI Tests job on 2026-12-03).
+# Exact reproducible pins live in ../constraints.txt.
+-e .[docs]

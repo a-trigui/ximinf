@@ -1,0 +1,12 @@
+# Exact verified working stack (2026-12-03) for fully reproducible installs:
+#   .venv/bin/pip install -c constraints.txt -e ".[test]"
+# The published package metadata in pyproject.toml uses bounded ranges instead
+# (see the comment there); these pins are the reference "known good" set.
+# Requires Python >= 3.11 (numpy 2.3 dropped Python 3.10 support).
+numpy==2.3.0
+jax==0.6.0
+flax==0.10.6
+optax==0.2.4
+blackjax==1.2.5
+scipy==1.15.2
+h5py==3.13.0

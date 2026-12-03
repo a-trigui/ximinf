@@ -21,9 +21,10 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -r docs/requirements.txt
           python -m pip install --upgrade pip
-          python -m pip install ".[test]"
+          # -c constraints.txt = exact verified stack; pyproject.toml carries the
+          # published bounded ranges. docs/requirements.txt is for the docs build only.
+          python -m pip install -c constraints.txt ".[test]"
 
       - name: Run pytest
         run: |

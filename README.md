@@ -14,7 +14,7 @@
 pip install ximinf
 ```
 
-Requires Python >= 3.10.
+Requires Python >= 3.11. To reproduce the exact verified dependency stack, clone the repo and install with `pip install -c constraints.txt ximinf` (or `pip install -c constraints.txt -e ".[test]"` for development).
 
 ## Quickstart
 
