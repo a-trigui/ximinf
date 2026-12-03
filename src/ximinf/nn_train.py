@@ -95,6 +95,25 @@ def loss_fn(model, batch):
     loss = optax.sigmoid_binary_cross_entropy(logits, labels).mean()
     return loss, logits
 
+def accuracy_from_logits(logits, labels):
+    """
+    Compute classification accuracy from raw logits and binary labels.
+
+    Parameters
+    ----------
+    logits : jax.Array
+        Raw model logits (pre-sigmoid).
+    labels : jax.Array
+        Binary targets.
+
+    Returns
+    -------
+    accuracy : jax.Array
+        Fraction of correctly classified instances.
+    """
+    preds = jax.nn.sigmoid(logits) > 0.5
+    return (preds == (labels > 0.5)).mean()
+
 @nnx.jit
 def accuracy_fn(model, batch):
     """
@@ -115,8 +134,7 @@ def accuracy_fn(model, batch):
     """
     x_batch, labels = batch
     logits = model(x_batch)
-    preds = jax.nn.sigmoid(logits) > 0.5
-    return (preds == (labels > 0.5)).mean()
+    return accuracy_from_logits(logits, labels)
 
 @nnx.jit
 def train_step(model: nnx.Module, optimizer: nnx.Optimizer, batch):
@@ -132,10 +150,19 @@ def train_step(model: nnx.Module, optimizer: nnx.Optimizer, batch):
     batch : tuple of jax.Array
         Tuple ``(x_batch, labels)`` containing feature inputs and binary
         targets.
+
+    Returns
+    -------
+    loss : jax.Array
+        Scalar mean binary cross-entropy loss evaluated before the
+        parameter update.
+    logits : jax.Array
+        Model prediction logits for the batch (pre-update).
     """
     grad_fn = nnx.value_and_grad(loss_fn, has_aux=True)
     (loss, logits), grads = grad_fn(model, batch)
     optimizer.update(grads)
+    return loss, logits
 
 @nnx.jit
 def pred_step(model, x_batch):
@@ -194,7 +221,8 @@ def split_dataset(arrays, key, cfg):
     arrays : dict of jax.Array
         Dictionary mapping array names (such as ``"data"``, ``"mask"``,
         ``"m_norm"``, ``"true_params"``) to tensors with matching leading
-        dimension.
+        dimension. ``"m_norm"`` must be 1-D of shape ``(N,)``; the trailing
+        axis is added by this function.
     key : jax.Array
         JAX PRNG key used to randomly permute sample indices.
     cfg : dict
@@ -206,7 +234,17 @@ def split_dataset(arrays, key, cfg):
     dict of dict
         Nested dictionary with keys ``"train"``, ``"val"``, and ``"test"``,
         each holding the corresponding partition of the input arrays.
+
+    Raises
+    ------
+    ValueError
+        If ``"m_norm"`` is not 1-D.
     """
+    if arrays["m_norm"].ndim != 1:
+        raise ValueError(
+            f"'m_norm' must be 1-D with shape (N,), got {arrays['m_norm'].shape}; "
+            "split_dataset adds the trailing axis itself."
+        )
     N = arrays["data"].shape[0]
     perm = jax.random.permutation(key, N)
     n_test = int(cfg["test_frac"] * N)
@@ -473,7 +511,33 @@ def make_optimizer(model, cfg):
 # 6. Training loop helpers
 # ===============================================================
 def run_epoch(model, x, y, batch_size, gpu, optimizer=None):
+    """
+    Run one pass over a dataset, optionally performing optimization steps.
 
+    Parameters
+    ----------
+    model : nnx.Module
+        Neural network model to evaluate or train.
+    x, y : jax.Array
+        Feature and label arrays with a matching leading dimension; rows
+        are iterated in order.
+    batch_size : int
+        Number of rows per batch.
+    gpu : jax.Device
+        Device onto which each batch is moved.
+    optimizer : nnx.Optimizer, optional
+        When given, each batch also triggers a :func:`train_step`, and the
+        reported loss/accuracy are the pre-update training metrics returned
+        by that step (no extra forward pass). When ``None``, the model is
+        set to evaluation mode and no update is performed.
+
+    Returns
+    -------
+    loss : jax.Array
+        Sample-weighted mean binary cross-entropy over the epoch.
+    accuracy : jax.Array
+        Sample-weighted mean accuracy over the epoch.
+    """
     total_loss, total_acc, total_n = 0.0, 0.0, 0
 
     for i in range(0, len(x), batch_size):
@@ -482,11 +546,12 @@ def run_epoch(model, x, y, batch_size, gpu, optimizer=None):
 
         if optimizer is not None:
             model.train()
-            train_step(model, optimizer, (bx, by))
+            loss, logits = train_step(model, optimizer, (bx, by))
+        else:
+            model.eval()
+            loss, logits = loss_fn(model, (bx, by))
 
-        model.eval()
-        loss, _ = loss_fn(model, (bx, by))
-        acc = accuracy_fn(model, (bx, by))
+        acc = accuracy_from_logits(logits, by)
 
         n = len(bx)
         total_loss += loss * n

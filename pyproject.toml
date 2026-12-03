@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ximinf"
-version = "0.0.219"
+version = "0.0.220"
 description = "Simulation Based Inference of Cosmological parameters in Jax using type Ia supernovae. "
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,9 +13,17 @@ authors = [
     {name = "Adam Trigui", email = "a.trigui@ip2i.in2p3.fr"}
 ]
 dependencies = [
-    "numpy>=1.26",
-    "jax>=0.4.30",
-    "flax>=0.9",
+    # Pinned to the verified working stack (2026-12-03): flax>=0.11 breaks the NNX
+    # API used in nn_train.py / notebooks/nn_config.py (nnx.Optimizer requires wrt=,
+    # Optimizer.update requires (model, grads), plain lists of modules are rejected
+    # as static attributes), and flax 0.10.x needs jax 0.6.x / numpy 2.3.x.
+    "numpy==2.3.0",
+    "jax==0.6.0",
+    "flax==0.10.6",
+    "optax==0.2.4",
+    "blackjax==1.2.5",
+    "scipy==1.15.2",
+    "h5py==3.13.0",
     "pandas>=2",
     "skysurvey",
     "skysurvey-sniapop",
@@ -23,11 +31,8 @@ dependencies = [
     "pyDOE",
     "joblib",
     "seaborn",
-    "scipy",
-    "blackjax",
     "getdist",
     "cosmologix",
-    "h5py",
     "matplotlib",
     "IPython"
 ]

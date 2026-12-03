@@ -78,7 +78,11 @@ def load_autoregressive_nn(path, model_cls):
     configuration. Its graph definition and RNG state are extracted with
     ``nnx.split``. The saved parameter state is loaded, checked against the
     freshly built state (structure, shapes, dtypes), written into it with
-    ``nnx.replace_by_pure_dict`` and merged back with ``nnx.merge``.
+    ``nnx.replace_by_pure_dict`` and merged back with ``nnx.merge``. Each
+    merged model is then set to evaluation mode with ``model.eval()``: the
+    Dropout ``deterministic`` flag belongs to the graph definition, not to
+    the saved state, so without this a loaded model would run with active
+    dropout.
 
     Parameters
     ----------
@@ -154,7 +158,12 @@ def load_autoregressive_nn(path, model_cls):
 
         pure = jax.tree.map(jnp.asarray, pure)
         nnx.replace_by_pure_dict(state, pure)
-        models_per_group.append(nnx.merge(graphdef, rngkey, rngcount, state))
+        model = nnx.merge(graphdef, rngkey, rngcount, state)
+        # The Dropout `deterministic` flag lives in the graphdef, not in the
+        # saved state: a fresh merge would come back in train mode. Force
+        # eval mode so a checkpoint is never used with active dropout.
+        model.eval()
+        models_per_group.append(model)
 
     return models_per_group, model_config
 

@@ -227,6 +227,7 @@ papers
 
 AGENTS.md
 MEMORY.md
+memory/
 opencode.jsonc
 
 .opencode/

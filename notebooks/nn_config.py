@@ -8,7 +8,6 @@ class Phi(nnx.Module):
         self,
         Nsize_p,
         n_cols,
-        n_params,
         drop_rate,
         n_hidden_layers,
         *,
@@ -42,9 +41,8 @@ class Phi(nnx.Module):
         )
 
         self.dropout = nnx.Dropout(drop_rate, rngs=rngs)
-        # self.dropout = nnx.Dropout(drop_rate, broadcast_dims=(1,), rngs=rngs)
 
-    def __call__(self, data, mask):
+    def __call__(self, data):
         h = data
 
         h = self.input(h)
@@ -133,7 +131,6 @@ class DeepSetClassifier(nnx.Module):
         self.phi = Phi(
             Nsize_p,
             self.n_cols,
-            self.n_params,
             phi_drop_rate,
             depth_p,
             rngs=rngs,
@@ -173,10 +170,9 @@ class DeepSetClassifier(nnx.Module):
 
         theta = input_data[:, -self.n_params:]
 
-        features = self.phi(
-            data,
-            mask[..., None],
-        )
+        # The mask is not needed inside Phi: padded rows are zeroed after
+        # the per-object encoding, right before pooling (features * mask_exp).
+        features = self.phi(data)
 
         mask_exp = mask[..., None]
 
