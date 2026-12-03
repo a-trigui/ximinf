@@ -57,8 +57,3 @@ API Reference
     :members:
     :undoc-members:
     :show-inheritance:
-
-.. automodule:: ximinf.selection_effects
-    :members:
-    :undoc-members:
-    :show-inheritance:

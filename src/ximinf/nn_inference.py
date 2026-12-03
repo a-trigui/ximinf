@@ -126,7 +126,8 @@ def inference_loop(initial_state, kernel, num_samples, rng_key):
         Sampled parameter positions collected along the MCMC chain. The
         leading dimension has length `num_samples`.
     """
-    @jax.jit
+    # No inner @jax.jit: lax.scan already compiles the loop body once per
+    # call, and a freshly-created closure would never hit the jit cache.
     def one_step(state, rng_key):
         state, _ = kernel(rng_key, state)
         return state, state.position
@@ -304,7 +305,7 @@ def sample_posterior(log_prob, n_warmup, n_samples, init_position, rng_key):
     rng_key : jax.Array
         Updated JAX random key after warmup and posterior sampling.
     positions : jax.Array
-        Posterior parameter samples with leading dimension `n_samples`..
+        Posterior parameter samples with leading dimension `n_samples`.
     """
     rng_key, kernel, warmup_state = build_kernel(log_prob, init_position, n_warmup, rng_key)
     rng_key, positions = inference_loop(warmup_state, kernel, n_samples, rng_key)

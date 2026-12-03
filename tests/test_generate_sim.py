@@ -55,6 +55,13 @@ def test_simulate_one_output_formats(draw, defaults):
     assert isinstance(gs.simulate_one({}, 0.3, 50, defaults, _model(), cosmo,
                                       out_df=True), pd.DataFrame)
 
+
+def test_simulate_one_requires_cosmology(draw, defaults):
+    with pytest.raises(ValueError, match="cosmology is required"):
+        gs.simulate_one({}, 0.3, 50, defaults, _model(), None, cols=["magobs"])
+    assert "size" not in draw  # skysurvey.from_draw was never reached
+
+
 def test_get_stretch_mode_simple():
     x1 = np.array([1.5, -0.5, 0.0])
     x1ref = np.array([0.0, 0.0, 0.0])
@@ -82,4 +89,10 @@ def test_scan_params_multiple_realisations():
 def test_scan_params_unknown_prior():
     priors = {"x": {"range": (0.0, 1.0), "type": "unknown_distribution"}}
     with pytest.raises(ValueError, match="Unknown prior type"):
+        gs.scan_params(priors, N=10)
+
+
+def test_scan_params_reversed_range():
+    priors = {"H0": {"range": (80.0, 60.0), "type": "uniform"}}
+    with pytest.raises(ValueError, match="Invalid range"):
         gs.scan_params(priors, N=10)

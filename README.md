@@ -29,7 +29,6 @@ See the [documentation](https://ximinf.readthedocs.io) for full usage examples c
 `ximinf` is organized into five core modules:
 
 - **`ximinf.generate_sim`** — Generates simulated SN Ia datasets. Includes Latin Hypercube Sampling (LHS) of cosmological/nuisance parameters under configurable priors (uniform, gaussian, half-gaussian, log-uniform, exponential, etc.), and per-dataset simulation via `skysurvey`.
-- **`ximinf.selection_effects`** — Tools for injecting realistic observational selection effects (e.g. Malmquist bias) into simulated supernova samples via stochastic magnitude-limited detection.
 - **`ximinf.nn_train`** — Training utilities for the neural network classifiers used in the inference step, including loss/accuracy functions, training/validation loops with early stopping, and JAX device setup helpers.
 - **`ximinf.nn_test`** — Diagnostics for validating inference quality, notably TARP (Tests of Accuracy with Random Points) coverage statistics computed across parameter groups.
 - **`ximinf.nn_inference`** — Neural posterior/likelihood-ratio inference. Builds and runs BlackJAX NUTS samplers over grouped parameter blocks, combining trained neural network outputs with analytic log-priors.
@@ -37,7 +36,6 @@ See the [documentation](https://ximinf.readthedocs.io) for full usage examples c
 ## Typical workflow
 
 1. **Simulate** — Draw parameter sets with `generate_sim.scan_params` and generate mock SN Ia samples with `generate_sim.simulate_one`.
-2. **(Optional) Apply selection effects** — Use `selection_effects.apply_malmquist_bias` to emulate realistic detection thresholds.
 3. **Train** — Train per-group neural classifiers on simulated data with `nn_train.train_loop`.
 4. **Infer** — Sample the posterior over cosmological parameters with `nn_inference.sample_posterior` / `nn_inference.inference_loop`, using a NUTS kernel built on the trained networks.
 5. **Validate** — Check calibration of the resulting posteriors with `nn_test.compute_ecp_tarp_groups`.

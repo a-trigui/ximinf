@@ -6,7 +6,6 @@ try:
     from pyDOE import lhs  # PyDOE < 1.8 (legacy module name)
 except ImportError:  # PyDOE >= 1.8 ships as `pydoe`
     from pydoe import lhs
-from scipy.special import erfinv, erf
 import scipy.special as sci_spe
 from modeldag.tools import apply_gaussian_noise
 from copy import deepcopy
@@ -16,11 +15,19 @@ import warnings
 import gc
 from joblib import Parallel, delayed
 
-# from dustmaps.config import config
-# config["data_dir"] = "../data/dustmaps"
-
-# import dustmaps.planck
-# dustmaps.planck.fetch()
+# Dust maps (optional, not a hard dependency). Importing dustmaps.planck in
+# every joblib worker made the parallel simulations very slow, so this stays
+# disabled. If you re-enable dust extinction in the simulations, load the map
+# at most once per worker process (not once per simulation) with a cached
+# getter, e.g.:
+#
+# from functools import lru_cache
+#
+# @lru_cache(maxsize=1)
+# def _dustmap():
+#     import dustmaps.planck
+#     dustmaps.planck.fetch()
+#     return dustmaps.planck.Planck()
 
 def get_stretch_mode_simple(x1, x1ref):
     """
@@ -105,6 +112,11 @@ def scan_params(priors, N, n_realisation=1, dtype=np.float32):
         ptype = info["type"]
 
         if ptype == 'uniform':
+            if not low < high:
+                raise ValueError(
+                    f"Invalid range for parameter '{p}': "
+                    f"low={low} must be < high={high}."
+                )
             samples[:, i] = u * (high - low) + low
         else:
             raise ValueError(f"Unknown prior type '{ptype}' for parameter '{p}'")
@@ -168,10 +180,6 @@ def simulate_one(
     M : int
         Number of Type Ia supernovae to simulate.
 
-    cols : sequence of str
-        Names of the columns to return when ``out_df=False``. Columns that
-        are not present in the simulated dataframe are ignored.
-
     default_params : dict
         Default simulation parameters. Values in ``params_dict`` override
         corresponding entries in this dictionary.
@@ -181,10 +189,34 @@ def simulate_one(
         ``skysurvey.SNeIa.from_draw``. The model is deep-copied before its
         parameter-dependent values are modified.
 
+    cosmology : dict
+        Canonical cosmology dictionary (e.g. from
+        :func:`ximinf.cosmo_helper.get_canonical`) converted to an astropy
+        cosmology and passed to ``skysurvey.SNeIa.from_draw``. Must not be
+        ``None``: no default cosmology is silently used.
+
+    cols : sequence of str, optional
+        Names of the columns to return when ``out_df=False``. Columns that
+        are not present in the simulated dataframe are ignored.
+
     errormodel : optional
         Configuration used by ``apply_gaussian_noise`` to add Gaussian
         measurement noise to the simulated data. If ``None``, no additional
         noise is applied.
+
+    draw_errors : bool, optional
+        If ``True`` (and ``errormodel`` is given), the noisy values replace
+        the noiseless ones. If ``False``, only the ``*_err`` columns are
+        appended. Default is ``True``.
+
+    malmquist : bool, optional
+        If ``True``, apply a survey-specific detection probability based on
+        ``cut_loc_{survey_name}`` / ``cut_scale_{survey_name}``. Requires
+        ``survey_name``. Default is ``False``.
+
+    survey_name : str, optional
+        Survey tag used to look up the ``cut_loc_*`` / ``cut_scale_*``
+        parameters when ``malmquist=True``.
 
     rng : numpy.random.Generator, optional
         NumPy random number generator used for the simulation and noise
@@ -211,6 +243,11 @@ def simulate_one(
         If ``out_df=False``, returns a dictionary mapping the requested
         column names to lists containing their simulated values.
 
+    Raises
+    ------
+    ValueError
+        If ``cosmology`` is ``None``.
+
     Notes
     -----
     A deep copy of ``SIMULATION_MODEL`` is used so that the parameter
@@ -226,6 +263,13 @@ def simulate_one(
     if N is not None and i is not None:
         if (i + 1) % max(1, N // 10) == 0 or i == N - 1:
             print(f"Simulation {i + 1}/{N}", end="\r", flush=True)
+
+    if cosmology is None:
+        raise ValueError(
+            "cosmology is required: pass a canonical dict (e.g. "
+            "cosmo_helper.get_canonical()) so the simulation never silently "
+            "falls back to skysurvey's default cosmology."
+        )
 
     model = deepcopy(SIMULATION_MODEL)
     cosmo_temp = deepcopy(cosmology)
@@ -276,9 +320,8 @@ def simulate_one(
     if "isup" in model:
         model["isup"]["func"] = rng.binomial
 
-    if cosmology is not None:
-        astropy_cosmo = ch.to_astropy(cosmo_temp)
-        
+    astropy_cosmo = ch.to_astropy(cosmo_temp)
+
     # Draw
     snia = skysurvey.SNeIa.from_draw(
         size=M,
@@ -342,6 +385,8 @@ def run_simulations(
     surveys,        # {"ZTF": {"M": ..., "z_max": ...}, "LSST": {...}}
     draw_errors=True,
     malmquist=False,
+    min_tasks_per_worker=20,   # below this, a worker gets a single task
+    reserved_threads=4,        # threads kept for the main process
     **simulate_kwargs,   # e.g. cosmo=...
 ):
     
@@ -353,10 +398,12 @@ def run_simulations(
             tasks.append((tag, i, cfg["z_max"], cfg["M"], seed))
 
     
-    n_jobs = max(1, min(len(tasks) // 20, num_threads - 4))
-    
+    n_jobs = max(1, min(len(tasks) // min_tasks_per_worker,
+                        num_threads - reserved_threads))
+
+    sequential = n_jobs == 1
     print("Running parallel simulations ..")
-    raw = Parallel(n_jobs=n_jobs)(
+    raw = Parallel(n_jobs=n_jobs, verbose=0 if sequential else 5)(
         delayed(simulate_one)(
             {k: v[sim_idx] for k, v in params_dict.items()},
             z_max=zm,
@@ -370,8 +417,10 @@ def run_simulations(
             malmquist=malmquist,
             rng=np.random.default_rng(seed),
             survey_name=tag,
-            N=len(tasks),
-            i=idx,
+            # in-worker progress print only when sequential; in parallel the
+            # parent shows joblib's progress lines instead
+            N=len(tasks) if sequential else None,
+            i=idx if sequential else None,
             **simulate_kwargs,
         )
         for idx, (tag, sim_idx, zm, Mi, seed) in enumerate(tasks)

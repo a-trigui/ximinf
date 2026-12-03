@@ -1,5 +1,4 @@
 # Standard and scientific
-# Standard and scientific
 import matplotlib.pyplot as plt
 from collections import deque
 from IPython.display import clear_output
@@ -35,29 +34,27 @@ def print_jax_memory():
             f"{a.dtype}"
         )
 
-def setup_jax_device():
+def detect_jax_backend():
     """
-    Detect an available JAX accelerator and set it as the default device.
+    Detect and display the available JAX backend and devices.
 
-    The function checks for accelerator backends in the order ``"METAL"``,
-    ``"cuda"``, and ``"gpu"``. If none are available, it falls back to the
-    first CPU device.
+    Checks accelerator backends in the order ``"metal"``, ``"cuda"``, and
+    ``"gpu"`` (backend names are lowercase) and falls back to the first CPU
+    device. Nothing is set globally: this is a pure detection/display helper
+    and no default device is modified.
 
     Returns
     -------
-    device : jax.Device
-        Selected JAX device used as the default device.
     backend : str
-        Name of the JAX backend associated with the selected default device.
+        Name of the active default JAX backend.
     cpu : jax.Device
         First available CPU device.
     gpu : jax.Device or None
         First detected accelerator device, or ``None`` if no accelerator
         backend is available.
     """
-    # Try GPU backends in priority order
     gpu = None
-    for backend in ("METAL", "cuda", "gpu"):
+    for backend in ("metal", "cuda", "gpu"):
         try:
             devs = jax.devices(backend)
         except RuntimeError:
@@ -66,23 +63,12 @@ def setup_jax_device():
             gpu = devs[0]
             break
 
-    # Fallback
     cpu = jax.devices("cpu")[0]
-
-    # Use GPU if found
-    if gpu is not None and gpu.platform == "cuda":
-        device = gpu
-    elif gpu is not None:
-        device = gpu
-    else:
-        device = cpu
-
-    jax.default_device(device)
-
     backend = jax.default_backend()
-    print(backend)
+    print(f"JAX backend: {backend} | cpu: {cpu} | accelerator: {gpu}")
 
-    return device, backend, cpu, gpu
+    return backend, cpu, gpu
+
 
 @nnx.jit
 def loss_fn(model, batch):
@@ -686,8 +672,9 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
         print(f"\n Reached maximum epochs: {cfg['epochs']} \n")
 
     # raw_state = nnx.state(model, nnx.Param)
-    swa_state = average_states(list(snapshots))
-    nnx.update(model, swa_state)
+    if snapshots:  # empty when epochs == 0: nothing to average
+        swa_state = average_states(list(snapshots))
+        nnx.update(model, swa_state)
     model.eval()
     return model, history, key
 

@@ -10,7 +10,7 @@ import numpy as np
 from flax import nnx
 
 
-def save_autoregressive_nn(models_per_group, path, model_config):
+def save_autoregressive_nn(models_per_group, path, model_config, overwrite=False):
     """
     Save an autoregressive stack of NNX models and its configuration.
 
@@ -26,14 +26,23 @@ def save_autoregressive_nn(models_per_group, path, model_config):
     models_per_group : list of nnx.Module
         One model per autoregressive parameter group.
     path : str or path-like
-        Checkpoint directory. If it already exists, its contents are removed
-        before the new checkpoint is written.
+        Checkpoint directory. Must not already exist unless ``overwrite=True``.
     model_config : dict
         Full model configuration with keys ``"shared"`` and ``"groups"``.
+    overwrite : bool, optional
+        If ``True``, an existing checkpoint directory at ``path`` is removed
+        before the new checkpoint is written. Default is ``False``.
 
     Returns
     -------
     None
+
+    Raises
+    ------
+    ValueError
+        If the number of models does not match the number of group configs.
+    FileExistsError
+        If ``path`` already exists and ``overwrite`` is ``False``.
     """
     group_configs = model_config["groups"]
     if len(models_per_group) != len(group_configs):
@@ -43,6 +52,11 @@ def save_autoregressive_nn(models_per_group, path, model_config):
 
     ckpt_dir = Path(path).resolve()
     if ckpt_dir.exists():
+        if not overwrite:
+            raise FileExistsError(
+                f"Checkpoint directory {ckpt_dir} already exists; "
+                "pass overwrite=True to replace it."
+            )
         shutil.rmtree(ckpt_dir)
     ckpt_dir.mkdir(parents=True)
 
@@ -173,7 +187,7 @@ def build_run_name(cfg, ctx, param_groups, arch, n_realisations, sim_idx):
         and simulation metadata.
     """
     return (
-        f"NN_M_N_{ctx['N']}_{n_realisations}_M_{ctx['M']}"
+        f"NN_N_{ctx['N']}_{n_realisations}_M_{ctx['M']}"
         f"_batch_{cfg['batch_size']}_lr_{cfg['lr']}_wd_{cfg['wd']}"
         f"_params_{dh.format_groups(param_groups)}"
         f"_dropout_phi_{arch['phi_dropout']}_rho_{arch['rho_dropout']}"
@@ -183,7 +197,8 @@ def build_run_name(cfg, ctx, param_groups, arch, n_realisations, sim_idx):
     )
 
 
-def save_run(models, model_config, run_name, sim_path, base_dir="../data/NNs"):
+def save_run(models, model_config, run_name, sim_path, base_dir="../data/NNs",
+             overwrite=False):
     """
     Save trained model checkpoints and archive associated configuration files.
 
@@ -203,15 +218,39 @@ def save_run(models, model_config, run_name, sim_path, base_dir="../data/NNs"):
     base_dir : str or pathlib.Path, optional
         Base directory in which run folders are stored. Default is
         ``"../data/NNs"``.
+    overwrite : bool, optional
+        If ``True``, an existing run directory is replaced. Default is
+        ``False``, in which case a ``FileExistsError`` is raised.
 
     Returns
     -------
     pathlib.Path
         Path to the created run directory.
+
+    Raises
+    ------
+    FileExistsError
+        If the run directory already exists and ``overwrite`` is ``False``.
+    FileNotFoundError
+        If ``nn_config.py`` is not in the current working directory or
+        ``sim_config.py`` is not in ``sim_path``.
     """
+    # Check the config files exist before writing anything, so a failure
+    # cannot leave a half-saved run directory behind.
+    nn_config_src = Path("nn_config.py")
+    if not nn_config_src.exists():
+        raise FileNotFoundError(
+            f"nn_config.py not found in the current working directory "
+            f"({Path.cwd()}); run from notebooks/ so it can be archived "
+            "with the run."
+        )
+    sim_config_src = Path(sim_path) / "sim_config.py"
+    if not sim_config_src.exists():
+        raise FileNotFoundError(f"sim_config.py not found in {sim_path}.")
+
     nn_path = Path(base_dir) / run_name
-    save_autoregressive_nn(models, nn_path, model_config)
-    shutil.copy("nn_config.py", nn_path / "nn_config.py")
-    shutil.copy(Path(sim_path) / "sim_config.py", nn_path / "sim_config.py")
+    save_autoregressive_nn(models, nn_path, model_config, overwrite=overwrite)
+    shutil.copy(nn_config_src, nn_path / "nn_config.py")
+    shutil.copy(sim_config_src, nn_path / "sim_config.py")
     print(f"NNs saved to {nn_path}")
     return nn_path

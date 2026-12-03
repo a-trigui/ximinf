@@ -188,6 +188,27 @@ def test_filter_and_pad():
     assert filtered_dict["magobs"].shape == (2, 1)
 
 
+def test_filter_and_pad_heterogeneous_keys():
+    # Last sim lacks 'x1' -> must not raise; 'x1' is dropped with a warning
+    results = [
+        {"magobs": [18.0, 19.0], "x1": [0.1, 0.2]},
+        {"magobs": [18.5]},
+    ]
+    with pytest.warns(UserWarning, match="dropped"):
+        data_dict, max_size = filter_and_pad(results)
+    assert set(data_dict) == {"magobs"}
+    assert data_dict["magobs"].shape == (2, 2)
+
+    # Last sim has an extra key -> it must be dropped, not zero-filled for the others
+    results = [
+        {"magobs": [18.5]},
+        {"magobs": [18.0, 19.0], "x1": [0.1, 0.2]},
+    ]
+    with pytest.warns(UserWarning, match="dropped"):
+        data_dict, max_size = filter_and_pad(results)
+    assert set(data_dict) == {"magobs"}
+
+
 def test_remove_cosmology_astropy():
     cosmo = get_canonical()
     data_dict = {

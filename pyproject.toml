@@ -1,14 +1,14 @@
 [build-system]
-requires = ["setuptools>=65", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ximinf"
-version = "0.0.218"
+version = "0.0.219"
 description = "Simulation Based Inference of Cosmological parameters in Jax using type Ia supernovae. "
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "GPL-3.0-or-later"}
+license = "GPL-3.0-or-later"
 authors = [
     {name = "Adam Trigui", email = "a.trigui@ip2i.in2p3.fr"}
 ]
@@ -26,12 +26,14 @@ dependencies = [
     "scipy",
     "blackjax",
     "getdist",
-    "ipython"
+    "cosmologix",
+    "h5py",
+    "matplotlib",
+    "IPython"
 ]
 keywords = ["cosmology", "supernovae", "simulation based inference"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Operating System :: OS Independent"
 ]
 
@@ -55,4 +57,3 @@ docs = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "--ignore=tests/test_rvs_distribs.py"

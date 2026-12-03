@@ -5,11 +5,10 @@ import jax.numpy as jnp
 import importlib.util
 from pathlib import Path
 import shutil
+import warnings
 import h5py
 
 from ximinf import cosmo_helper as ch
-
-import h5py
 
 def normalize(data_dict, stats_dict):
     """
@@ -568,9 +567,6 @@ def filter_and_pad(results, get_quality_mask_fn=None):
         Simulation result represented either by a single dictionary or by a
         sequence of dictionaries.
 
-    columns : sequence of str
-        Names of the data columns to include in the output.
-
     get_quality_mask_fn : callable
         Function that accepts one simulation dictionary and returns a
         boolean mask selecting the objects that satisfy the required
@@ -590,6 +586,9 @@ def filter_and_pad(results, get_quality_mask_fn=None):
     -----
     The number of objects in each simulation is determined from the
     ``"magobs"`` column after applying the quality mask.
+
+    Only columns present in every simulation are kept; columns missing from
+    at least one simulation are dropped with a warning.
 
     The function preserves the ordering of the selected objects within each
     simulation.
@@ -613,14 +612,22 @@ def filter_and_pad(results, get_quality_mask_fn=None):
 
     max_size = max(sizes)
 
+    # Keep only columns present in every simulation (order of the first one)
+    keys = [k for k in filtered_results[0] if all(k in fr for fr in filtered_results)]
+    dropped = set().union(*(fr.keys() for fr in filtered_results)) - set(keys)
+    if dropped:
+        warnings.warn(
+            f"Columns not present in all simulations were dropped: {sorted(dropped)}"
+        )
+
     data_dict = {
         col: np.zeros((N_total, max_size), dtype=np.float32)
-        for col in sim_data.keys()
+        for col in keys
     }
 
     for i, sim_data in enumerate(filtered_results):
-        for col, arr in sim_data.items():
-            arr = np.asarray(arr, dtype=np.float32)
+        for col in keys:
+            arr = np.asarray(sim_data[col], dtype=np.float32)
             data_dict[col][i, :arr.shape[0]] = arr
 
     return data_dict, max_size
@@ -665,8 +672,11 @@ def remove_cosmology(
         ``"cosmologix"``.
 
     disable_x64_after : bool, optional
-        If ``True``, disable JAX 64-bit precision after the cosmological
-        correction. Default is ``True``.
+        If ``True``, reset the global JAX 64-bit flag to ``False`` after the
+        cosmological correction. This undoes the global x64 enable done by
+        ``cosmologix`` inside :func:`ximinf.cosmo_helper.distmod`, restoring
+        the JAX default (32-bit) so downstream arrays stay ``float32``.
+        Note that this mutates global JAX state. Default is ``True``.
 
     Returns
     -------
@@ -689,8 +699,6 @@ def remove_cosmology(
 
     Zero-valued entries in ``magobs`` are treated as padding and remain zero
     after the correction.
-
-    The function modifies ``data_dict`` in place and also returns it.
     """
     data_dict = dict(data_dict)
 
@@ -711,7 +719,9 @@ def remove_cosmology(
         0.0,
     )
 
-    if disable_x64_after:
+    if disable_x64_after and jax.config.jax_enable_x64:
+        # cosmologix enables x64 globally as a side effect of distmod();
+        # reset to the JAX default (32-bit) so downstream arrays stay float32.
         jax.config.update("jax_enable_x64", False)
 
     data_dict["magobs"] = magobs_corr
@@ -726,9 +736,8 @@ def normalize_data(data_dict, columns, mask, data_stats):
     Normalize simulation data for neural-network inference.
 
     The selected inference columns are standardized using the supplied
-    dataset statistics. The redshift column ``"z"`` is excluded from the
-    normalized inference data. Zero-valued padding entries in ``"magobs"``
-    are preserved and are not normalized.
+    dataset statistics. Zero-valued padding entries in ``"magobs"`` are
+    preserved and are not normalized.
 
     The number of valid objects in each simulation is computed from ``mask``
     and normalized separately using the statistics associated with ``"M"``.
@@ -739,8 +748,7 @@ def normalize_data(data_dict, columns, mask, data_stats):
         Dictionary containing the preprocessed simulation data.
 
     columns : sequence of str
-        Data columns available for inference. The ``"z"`` column is
-        explicitly excluded from the returned normalized inference columns.
+        Data columns available for inference.
 
     mask : jax.Array
         Boolean mask identifying valid, non-padded objects. Expected to have
@@ -784,6 +792,7 @@ def normalize_data(data_dict, columns, mask, data_stats):
     data_norm = {k: data_dict[k].copy() for k in columns}
 
     for col, arr in data_norm.items():
+        arr = jnp.asarray(arr)
         mu = data_stats[col]['mu']
         sigma = data_stats[col]['sigma']
         if col == 'magobs':
@@ -942,8 +951,9 @@ def process_simulation_results(
         distance modulus.
 
     disable_x64_after : bool, optional
-        If ``True``, disable JAX 64-bit precision after the cosmological
-        correction. Default is ``True``.
+        If ``True``, reset the global JAX 64-bit flag to ``False`` after the
+        cosmological correction (see :func:`remove_cosmology`). Note that
+        this mutates global JAX state. Default is ``True``.
 
     Returns
     -------
@@ -989,8 +999,7 @@ def process_simulation_results(
 
     data_stats = models_config['shared']['data_stats']
 
-    # z is needed above, but must never be passed to the NN.
-    infer_columns = columns #[col for col in columns if col != 'z']
+    infer_columns = list(columns)  # all requested columns are NN inputs
 
     data_norm, M_norm = normalize_data(
         data_dict,

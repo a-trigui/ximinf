@@ -5,7 +5,10 @@ from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from getdist import plots, MCSamples
 from scipy import stats
+from pathlib import Path
 import os
+
+from ximinf import cosmo_helper as ch
 
 BLUE = '#1F487E'
 RED = '#A31621'
@@ -30,6 +33,16 @@ param_labels = {
     "sigma_int": r"\sigma_{int}"
 }
 
+def _save_fig(fig, sim_path, file_name, ext=".pdf"):
+    """
+    Save a figure under the standard ``{sim_path}/Images/{file_name}{ext}``
+    location, creating the directory if needed.
+    """
+    out_dir = Path(sim_path) / "Images"
+    os.makedirs(out_dir, exist_ok=True)
+    fig.savefig(out_dir / f"{file_name}{ext}")
+
+
 def apply_default_settings():
     """
     Apply default Matplotlib rcParams styling settings for plotting.
@@ -51,8 +64,10 @@ def plot_HD(
     default_params,
     N_total,
     survey_name=None,
-    images_dir=None,
     n_bins=15,
+    cosmo=None,
+    sim_path=None,
+    file_name="sim_example",
 ):
     """
     Plot a Hubble diagram and binned Hubble residuals for simulated supernovae.
@@ -72,12 +87,21 @@ def plot_HD(
     survey_name : str, optional
         Name of the survey (e.g. ``"ZTF"``) to display selection cut curves.
         If ``None``, no survey selection function is overlaid.
-    images_dir : str or pathlib.Path, optional
-        Directory in which to save the generated figure. If ``None``, the plot
-        is displayed but not saved.
     n_bins : int, optional
         Number of quantile redshift bins used for calculating binned residuals.
         Default is 15.
+    cosmo : dict, optional
+        Canonical cosmology dictionary (e.g. from
+        :func:`ximinf.cosmo_helper.get_canonical`) used for the reference
+        distance-modulus curve. If ``None``, astropy's ``Planck18`` is used.
+        Default is ``None``.
+    sim_path : str or pathlib.Path, optional
+        Simulation run directory. If given, the figure is saved through
+        :func:`_save_fig` to ``{sim_path}/Images/{file_name}.pdf``. If
+        ``None``, the plot is displayed but not saved. Default is ``None``.
+    file_name : str, optional
+        Filename (without extension) used when saving via ``sim_path``.
+        Default is ``"sim_example"``.
 
     Returns
     -------
@@ -126,7 +150,9 @@ def plot_HD(
     # Fiducial cosmology distance modulus
     # ============================================
 
-    mu_th = Planck18.distmod(z).value
+    ref_cosmo = Planck18 if cosmo is None else ch.to_astropy(cosmo)
+
+    mu_th = ref_cosmo.distmod(z).value
 
     # ============================================
     # Raw Hubble residuals
@@ -229,7 +255,7 @@ def plot_HD(
         1000
     )
 
-    mu_plot = Planck18.distmod(z_plot).value
+    mu_plot = ref_cosmo.distmod(z_plot).value
 
     ax1.plot(
         z_plot,
@@ -237,7 +263,7 @@ def plot_HD(
         color='black',
         linestyle='--',
         linewidth=1.5,
-        label='Planck18'
+        label='Planck18' if cosmo is None else 'cosmo'
     )
 
     # ============================================
@@ -397,11 +423,8 @@ def plot_HD(
     # Save figure
     # ============================================
 
-    if images_dir is not None:
-        fig.savefig(
-            images_dir / f"sim_example.pdf",
-            bbox_inches='tight'
-        )
+    if sim_path is not None:
+        _save_fig(fig, sim_path, file_name)
 
     plt.show()
 
@@ -575,12 +598,6 @@ def plot_corner_comparison(
     )
     assert common_names, "The selected methods share no common parameters."
 
-    param_limits = {
-        name: param_limits[name]
-        for name in common_names
-        if param_limits and name in param_limits
-    }
-
     param_labels = param_labels or {}
     labels_common = [
         param_labels.get(n, n.replace("_", r"\_"))   # fallback: escaped raw name
@@ -604,7 +621,11 @@ def plot_corner_comparison(
     g.settings.title_limit_fontsize = 14
     g.settings.title_limit_labels = False
 
-    if param_limits is not None:
+    # getdist calls param_limits.get(...) unconditionally, so normalize
+    # None -> {} and keep only the limits of the common parameters.
+    if param_limits is None:
+        param_limits = {}
+    else:
         param_limits = {
             name: param_limits[name]
             for name in common_names
@@ -670,9 +691,6 @@ def plot_ecp(alphas, ecp, f_vals=None, labels=None, sim_path=None, file_name="ta
     ecp_list = as_list(ecp)
     n = len(ecp_list)
 
-    if n > 2:
-        raise ValueError("At most two ECP curves are supported.")
-    
     alphas_list = as_list(alphas)
     if len(alphas_list) == 1 and n > 1:
         alphas_list = alphas_list * n  # shared alphas for all curves
@@ -692,15 +710,13 @@ def plot_ecp(alphas, ecp, f_vals=None, labels=None, sim_path=None, file_name="ta
 
     # --- Plot ---
     fig, ax = plt.subplots(figsize=(8, 6))
-    # colors = plt.cm.Dark2(np.linspace(0, 1, 8)) if n <= 10 else plt.cm.viridis(np.linspace(0, 1, n))
-    colors = [BLUE, RED]
+    palette = [BLUE, RED, GOLD, GREEN, PURPLE]
 
     for i, (a, e, lab) in enumerate(zip(alphas_list, ecp_list, labels)):
         if f_vals_list is not None:
             p_value = stats.kstest(f_vals_list[i], "uniform").pvalue
             lab = f"{lab} (KS p-value = {100*p_value:.1f} %)"
-        # color = RED if n == 1 else colors[i % len(colors)]
-        color = colors[i]
+        color = palette[i % len(palette)]
         ax.plot(1 - a, e, 'o:', ms=6, c=color, alpha=0.6, label=lab)
 
     ax.plot([0, 1], [0, 1], '-', lw=1, c=BLUE, label='Ideal')
@@ -713,8 +729,7 @@ def plot_ecp(alphas, ecp, f_vals=None, labels=None, sim_path=None, file_name="ta
     fig.tight_layout()
 
     if sim_path is not None:
-        os.makedirs(f"{sim_path}/Images", exist_ok=True)
-        fig.savefig(f"{sim_path}/Images/{file_name}.pdf")
+        _save_fig(fig, sim_path, file_name)
     plt.show()
     return fig, ax
 
@@ -798,8 +813,10 @@ def plot_posterior_traces(
 
     plt.tight_layout()
 
-    if (save_path is not None) & (file_name is not None):
-        fig.savefig(f"{save_path}/Images/{file_name}.pdf", bbox_inches="tight")
+    if (save_path is not None) and (file_name is not None):
+        out_dir = Path(save_path) / "Images"
+        os.makedirs(out_dir, exist_ok=True)
+        fig.savefig(out_dir / f"{file_name}.pdf", bbox_inches="tight")
 
     if show:
         plt.show()
@@ -841,6 +858,11 @@ def plot_bias_histograms(mu_list, mu_nn, names, param_labels=param_labels,
             hist_range = (-4, 4)
         else:
             mean, std = np.mean(bias), np.std(bias)
+            if std == 0:
+                raise ValueError(
+                    f"All bias values for parameter '{names[idx]}' are identical "
+                    f"({bias[0]}); refusing to plot a degenerate histogram."
+                )
             x_label = "Bias"
             hist_range = None
 
@@ -876,9 +898,76 @@ def plot_bias_histograms(mu_list, mu_nn, names, param_labels=param_labels,
 
     plt.tight_layout()
     if sim_path is not None:
-        os.makedirs(f"{sim_path}/Images", exist_ok=True)
-        figs.savefig(f"{sim_path}/Images/{file_name}.pdf")
+        _save_fig(figs, sim_path, file_name)
     plt.show()
+
+def _per_param_summary(values, interval="perc"):
+    """
+    Per-parameter summary statistics of an ``(N, P)`` values array.
+
+    Returns
+    -------
+    means : (P,) array of per-parameter means.
+    err : (2, P) array of asymmetric [lo, hi] scatter around the mean.
+    sem : (P,) standard error of each mean (0 when ``N == 1``).
+    """
+    values = np.asarray(values, dtype=float)
+    N, P = values.shape
+    means, lo, hi, sem = [], [], [], []
+    for i in range(P):
+        v = values[:, i]
+        m = v.mean()
+        means.append(m)
+        sem.append(v.std(ddof=1) / np.sqrt(N) if N > 1 else 0.0)
+        if interval == "perc":
+            p16, p84 = np.percentile(v, [16, 84])
+            lo.append(m - p16)
+            hi.append(p84 - m)
+        else:
+            s = v.std(ddof=1) if N > 1 else 0.0
+            lo.append(s)
+            hi.append(s)
+    return np.array(means), np.array([lo, hi]), np.array(sem)
+
+
+def _plot_point_errorbars(values, names, xlabel, vlines, param_labels=param_labels,
+                          interval="perc", show_sem=True,
+                          sim_path=None, file_name="summary"):
+    """
+    One row per parameter: scatter bar plus mean +/- s.e.m. overlay.
+
+    vlines : sequence of ``(x, lw, linestyle, alpha)`` reference vertical lines.
+    """
+    means, err, sem = _per_param_summary(values, interval)
+    n_params = len(names)
+    y = np.arange(n_params)[::-1]  # first parameter at the top
+
+    fig, ax = plt.subplots(figsize=(6, 0.6 * n_params + 1.5))
+
+    # Scatter (thin bar with caps)
+    ax.errorbar(means, y, xerr=err, fmt="none", ecolor=BLUE,
+                elinewidth=1.5, capsize=4, label="Scatter")
+    # Mean and its standard error (thick bar)
+    ax.errorbar(means, y, xerr=sem if show_sem else None, fmt="o", color=RED,
+                ms=6, elinewidth=4, capsize=0,
+                label=r"Mean $\pm$ s.e.m." if show_sem else "Mean")
+
+    for x, lw, ls, alpha in vlines:
+        ax.axvline(x, lw=lw, c="k", ls=ls, alpha=alpha)
+
+    ax.set_yticks(y)
+    ax.set_yticklabels([rf"${param_labels.get(n, n)}$" for n in names])
+    ax.set_ylim(-0.7, n_params - 0.3)
+    ax.set_xlabel(xlabel)
+    ax.grid(axis="x", alpha=0.2)
+    ax.legend(loc="best")
+
+    plt.tight_layout()
+    if sim_path is not None:
+        _save_fig(fig, sim_path, file_name)
+    plt.show()
+    return fig, ax
+
 
 def plot_bias_summary(mu_list, mu_nn, cov_list, names, param_labels=param_labels,
                       interval="perc", show_sem=True,
@@ -894,59 +983,16 @@ def plot_bias_summary(mu_list, mu_nn, cov_list, names, param_labels=param_labels
     interval : "std"  -> symmetric +/- std
                "perc" -> 16th-84th percentiles (asymmetric left/right)
     """
-    n_params = mu_list.shape[1]
-    N = mu_list.shape[0]
     cov_list = np.asarray(cov_list)
-
-    means, lo, hi, sem = [], [], [], []
-    for i in range(n_params):
-        if cov_list.ndim == 3:
-            sigma_ref = np.sqrt(cov_list[:, i, i])
-        else:
-            sigma_ref = np.sqrt(cov_list[i, i])
-
-        pull = (mu_list[:, i] - mu_nn[:, i]) / sigma_ref
-        m = pull.mean()
-        means.append(m)
-        sem.append(pull.std(ddof=1) / np.sqrt(N))
-        if interval == "perc":
-            p16, p84 = np.percentile(pull, [16, 84])
-            lo.append(m - p16)
-            hi.append(p84 - m)
-        else:
-            lo.append(pull.std())
-            hi.append(pull.std())
-
-    means, sem = np.array(means), np.array(sem)
-    err = np.array([lo, hi])
-    y = np.arange(n_params)[::-1]  # first parameter at the top
-
-    fig, ax = plt.subplots(figsize=(6, 0.6 * n_params + 1.5))
-
-    # Scatter (thin bar with caps)
-    ax.errorbar(means, y, xerr=err, fmt="none", ecolor=BLUE,
-                elinewidth=1.5, capsize=4, label="Scatter")
-    # Mean and its standard error (thick bar)
-    ax.errorbar(means, y, xerr=sem if show_sem else None, fmt="o", color=RED,
-                ms=6, elinewidth=4, capsize=0,
-                label=r"Mean $\pm$ s.e.m." if show_sem else "Mean")
-
-    ax.axvline(0, lw=2, c="k", ls="--", alpha=0.3)
-    ax.axvline(-1, lw=1, c="k", ls=":", alpha=0.2)
-    ax.axvline(1, lw=1, c="k", ls=":", alpha=0.2)
-
-    ax.set_yticks(y)
-    ax.set_yticklabels([rf"${param_labels.get(n, n)}$" for n in names])
-    ax.set_ylim(-0.7, n_params - 0.3)
-    ax.set_xlabel(r"Bias / $\sigma_{\rm ref}$")
-    ax.grid(axis="x", alpha=0.2)
-    ax.legend(loc="best")
-
-    plt.tight_layout()
-    if sim_path is not None:
-        os.makedirs(f"{sim_path}/Images", exist_ok=True)
-        fig.savefig(f"{sim_path}/Images/{file_name}.pdf")
-    plt.show()
+    # sigma_ref: (N, P) for per-sample covariances, (P,) for a single matrix
+    sigma_ref = np.sqrt(np.diagonal(cov_list, axis1=-2, axis2=-1))
+    values = (np.asarray(mu_list) - np.asarray(mu_nn)) / sigma_ref
+    _plot_point_errorbars(
+        values, names, r"Bias / $\sigma_{\rm ref}$",
+        vlines=[(0, 2, "--", 0.3), (-1, 1, ":", 0.2), (1, 1, ":", 0.2)],
+        param_labels=param_labels, interval=interval, show_sem=show_sem,
+        sim_path=sim_path, file_name=file_name,
+    )
 
 
 def plot_covariance_ratio(cov_list_1, cov_list_2, names,
@@ -968,8 +1014,6 @@ def plot_covariance_ratio(cov_list_1, cov_list_2, names,
     cov_list_1 = np.asarray(cov_list_1)
     cov_list_2 = np.asarray(cov_list_2)
 
-    n_params = cov_list_1.shape[-1]
-
     # Broadcast a single covariance matrix across samples if necessary
     if cov_list_1.ndim == 2:
         cov_list_1 = cov_list_1[None, :, :]
@@ -978,55 +1022,10 @@ def plot_covariance_ratio(cov_list_1, cov_list_2, names,
 
     diag_1 = np.diagonal(cov_list_1, axis1=-2, axis2=-1)
     diag_2 = np.diagonal(cov_list_2, axis1=-2, axis2=-1)
-
-    ratio = diag_1 / diag_2
-    N = ratio.shape[0]
-
-    means, lo, hi, sem = [], [], [], []
-
-    for i in range(n_params):
-        values = ratio[:, i]
-        m = values.mean()
-
-        means.append(m)
-        sem.append(values.std(ddof=1) / np.sqrt(N) if N > 1 else 0.0)
-
-        if interval == "perc":
-            p16, p84 = np.percentile(values, [16, 84])
-            lo.append(m - p16)
-            hi.append(p84 - m)
-        else:
-            lo.append(values.std(ddof=1) if N > 1 else 0.0)
-            hi.append(values.std(ddof=1) if N > 1 else 0.0)
-
-    means, sem = np.array(means), np.array(sem)
-    err = np.array([lo, hi])
-    y = np.arange(n_params)[::-1]  # first parameter at the top
-
-    fig, ax = plt.subplots(figsize=(6, 0.6 * n_params + 1.5))
-
-    # Scatter (thin bar with caps)
-    ax.errorbar(means, y, xerr=err, fmt="none", ecolor=BLUE,
-                elinewidth=1.5, capsize=4, label="Scatter")
-
-    # Mean and its standard error (thick bar)
-    ax.errorbar(means, y, xerr=sem if show_sem else None, fmt="o",
-                color=RED, ms=6, elinewidth=4, capsize=0,
-                label=r"Mean $\pm$ s.e.m." if show_sem else "Mean")
-
-    ax.axvline(1, lw=2, c="k", ls="--", alpha=0.3)
-    ax.axvline(0, lw=1, c="k", ls=":", alpha=0.2)
-
-    ax.set_yticks(y)
-    ax.set_yticklabels([rf"${param_labels.get(n, n)}$" for n in names])
-    ax.set_ylim(-0.7, n_params - 0.3)
-    ax.set_xlabel(r"$C_1/C_2$ (diagonal variances)")
-    ax.grid(axis="x", alpha=0.2)
-    ax.legend(loc="best")
-
-    plt.tight_layout()
-    if sim_path is not None:
-        os.makedirs(f"{sim_path}/Images", exist_ok=True)
-        fig.savefig(f"{sim_path}/Images/{file_name}.pdf")
-
-    plt.show()
+    values = diag_1 / diag_2
+    _plot_point_errorbars(
+        values, names, r"$C_1/C_2$ (diagonal variances)",
+        vlines=[(1, 2, "--", 0.3), (0, 1, ":", 0.2)],
+        param_labels=param_labels, interval=interval, show_sem=show_sem,
+        sim_path=sim_path, file_name=file_name,
+    )
