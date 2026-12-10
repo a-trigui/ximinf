@@ -197,13 +197,13 @@ def default_cfg():
     dict
         Default configuration dictionary containing optimizer parameters,
         batch size, learning rate schedule, early stopping thresholds,
-        and dataset split ratios.
+        validation-loss smoothing window, and dataset split ratios.
     """
     return dict(
         epochs=500, patience=10, lr=1e-4, batch_size=500,
-        wd=1e-3, b1=0.9, decay_steps=1000, decay_rate=0.9,
+        wd=1e-3, b1=0.9, decay_steps=1000, decay_rate=0.9, warmup_steps=1000,
         val_frac=0.15, test_frac=0.15,
-        min_delta=1e-4, min_acc_for_stopping=0.7,
+        min_delta=1e-4, smooth_window=5,
         plot=True, plot_step=1, swa_k=10,
     )
 
@@ -478,31 +478,56 @@ def make_group_data(dataset, group_idx, key, device):
 # ===============================================================
 # 5. Optimiser
 # ===============================================================
+def make_lr_schedule(cfg):
+    """
+    Build the learning-rate schedule: linear warmup, then exponential decay.
+
+    Parameters
+    ----------
+    cfg : dict
+        Configuration dictionary containing ``"lr"``, ``"warmup_steps"``,
+        ``"decay_steps"``, and ``"decay_rate"``.
+
+    Returns
+    -------
+    optax.Schedule
+        Schedule mapping a step count to a learning rate: linear ramp from 0
+        to ``cfg["lr"]`` over ``cfg["warmup_steps"]`` steps, then exponential
+        decay. ``warmup_steps <= 0`` skips the warmup and returns the pure
+        exponential decay.
+    """
+    decay = optax.exponential_decay(
+        init_value=cfg["lr"],
+        transition_steps=cfg["decay_steps"],
+        decay_rate=cfg["decay_rate"],
+    )
+    warmup_steps = cfg.get("warmup_steps", 0)
+    if warmup_steps <= 0:
+        return decay
+    warmup = optax.linear_schedule(0.0, cfg["lr"], warmup_steps)
+    return optax.join_schedules([warmup, decay], [warmup_steps])
+
+
 def make_optimizer(model, cfg):
     """
-    Instantiate an AdamW optimizer with exponential learning rate decay.
+    Instantiate an AdamW optimizer with a warmup + exponential decay schedule.
 
     Parameters
     ----------
     model : nnx.Module
         Neural network model whose parameters will be optimized.
     cfg : dict
-        Configuration dictionary containing ``"lr"``, ``"decay_steps"``,
-        ``"decay_rate"``, ``"b1"``, and ``"wd"``.
+        Configuration dictionary containing ``"lr"``, ``"warmup_steps"``,
+        ``"decay_steps"``, ``"decay_rate"``, ``"b1"``, and ``"wd"``.
 
     Returns
     -------
     nnx.Optimizer
         Configured Flax NNX optimizer.
     """
-    schedule = optax.exponential_decay(
-        init_value=cfg["lr"],
-        transition_steps=cfg["decay_steps"],
-        decay_rate=cfg["decay_rate"],
-    )
     return nnx.Optimizer(
         model,
-        optax.adamw(learning_rate=schedule, b1=cfg["b1"],
+        optax.adamw(learning_rate=make_lr_schedule(cfg), b1=cfg["b1"],
                     weight_decay=cfg["wd"]),
     )
 
@@ -591,6 +616,9 @@ def plot_history(history, epoch, M, N, patience, group_id, group_params):
     ax1.set_title(f"Loss for M:{M} and N:{N} with patience:{patience}")
     for name in ("train", "val"):
         ax1.plot(epochs_axis, history[f"{name}_loss"], label=f"{name}_loss")
+    smoothed = history.get("val_loss_smooth")
+    if smoothed is not None and len(smoothed) > 0:
+        ax1.plot(epochs_axis, smoothed, "--", label="val_loss_smooth")
     ax1.legend()
     ax1.set_yscale("log")
 
@@ -603,23 +631,50 @@ def plot_history(history, epoch, M, N, patience, group_id, group_params):
     plt.close(fig)
 
 
-def should_stop(val_loss, val_acc, best_val_loss, strikes, cfg):
+def moving_average(values, window):
     """
-    Evaluate early stopping criteria based on validation metrics.
+    Compute the trailing simple moving average of a sequence.
+
+    Parameters
+    ----------
+    values : sequence of float
+        Input series, e.g. per-epoch validation losses.
+    window : int
+        Number of trailing entries averaged at each position. ``window <= 1``
+        returns the input unchanged; a window larger than the available
+        history averages all entries seen so far.
+
+    Returns
+    -------
+    np.ndarray
+        Array of the same length as ``values``, where entry ``i`` is the mean
+        of ``values[max(0, i - window + 1):i + 1]``.
+    """
+    values = np.asarray(values, dtype=float)
+    if window <= 1 or len(values) == 0:
+        return values.copy()
+    csum = np.concatenate([[0.0], np.cumsum(values)])
+    n = np.arange(1, len(values) + 1)
+    start = np.maximum(0, n - window)
+    return (csum[n] - csum[start]) / (n - start)
+
+
+def should_stop(val_loss, best_val_loss, strikes, cfg):
+    """
+    Evaluate early stopping criteria on the validation loss.
 
     Parameters
     ----------
     val_loss : float
-        Current epoch validation loss.
-    val_acc : float
-        Current epoch validation accuracy.
+        Current epoch validation loss, typically the smoothed value from
+        :func:`moving_average` so that single-epoch noise does not count as
+        a strike.
     best_val_loss : float
         Lowest validation loss observed across earlier epochs.
     strikes : int
         Number of consecutive epochs without sufficient loss improvement.
     cfg : dict
-        Configuration containing ``"min_delta"``,
-        ``"min_acc_for_stopping"``, and ``"patience"``.
+        Configuration containing ``"min_delta"`` and ``"patience"``.
 
     Returns
     -------
@@ -636,7 +691,7 @@ def should_stop(val_loss, val_acc, best_val_loss, strikes, cfg):
         improved = (best_val_loss - val_loss) / abs(best_val_loss) > cfg["min_delta"]
 
     strikes = 0 if improved else strikes + 1
-    stop = val_acc >= cfg["min_acc_for_stopping"] and strikes >= cfg["patience"]
+    stop = strikes >= cfg["patience"]
     return stop, min(best_val_loss, val_loss), strikes
 
 def average_states(states):
@@ -665,7 +720,10 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
 
     Performs dynamic batch resampling, tracks loss and accuracy metrics,
     applies stochastic weight averaging (SWA) over the final checkpoints,
-    and terminates upon early stopping or reaching maximum epochs.
+    and terminates upon early stopping or reaching maximum epochs. Early
+    stopping strikes are computed on the trailing moving average of the
+    validation loss over ``cfg["smooth_window"]`` epochs (recorded as
+    ``history["val_loss_smooth"]``), not on the raw per-epoch value.
 
     Parameters
     ----------
@@ -699,8 +757,9 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
     """
     val_x, val_y = val_xy
     history = {"train_loss": [], "train_accuracy": [],
-               "val_loss": [], "val_accuracy": []}
+               "val_loss": [], "val_loss_smooth": [], "val_accuracy": []}
     best_val_loss, strikes = np.inf, 0
+    smooth_window = cfg.get("smooth_window", 1)
 
     snapshots = deque(maxlen=cfg.get("swa_k", 10))
 
@@ -721,12 +780,14 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
         history["train_loss"].append(tr_loss)
         history["train_accuracy"].append(tr_acc)
         history["val_loss"].append(va_loss)
+        smoothed_loss = float(moving_average(history["val_loss"], smooth_window)[-1])
+        history["val_loss_smooth"].append(smoothed_loss)
         history["val_accuracy"].append(va_acc)
 
-        stop, best_val_loss, strikes = should_stop(va_loss, va_acc, best_val_loss, strikes, cfg)
+        stop, best_val_loss, strikes = should_stop(smoothed_loss, best_val_loss, strikes, cfg)
         if stop:
             print(f"\n Early stopping at epoch {epoch + 1} "
-                  f"(accuracy >= {cfg['min_acc_for_stopping']} and {cfg['patience']} strikes) \n")
+                  f"({cfg['patience']} strikes) \n")
             break
 
         if cfg["plot"] and epoch % cfg["plot_step"] == 0:
