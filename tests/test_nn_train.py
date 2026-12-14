@@ -150,26 +150,125 @@ def test_make_optimizer_weight_decay_skips_norm_bias_and_logit_head():
 
 
 # ------------------------------------------------------------- make_group_xy
-def test_make_group_xy_donor_never_self():
-    rng = np.random.default_rng(0)
-    N, ndim, F = 16, 3, 4
+def _toy_group_xy_inputs(N=16, ndim=3, F=4, seed=1):
+    rng = np.random.default_rng(seed)
     true_params = jnp.asarray(rng.uniform(size=(N, ndim)))
     split = {"true_params": true_params}
-    base = jnp.zeros((N, F))
+    base = jnp.asarray(rng.normal(size=(N, F)))
     cur, vis = jnp.array([1]), jnp.array([0, 1, 2])
+    return split, base, (cur, vis), np.asarray(true_params)
 
-    x, y = nntr.make_group_xy(split, base, (cur, vis), jax.random.PRNGKey(0),
-                              jax.devices("cpu")[0])
+
+def test_make_group_xy_emits_both_labels_per_sample():
+    # every sample appears twice, interleaved: 2N rows, N positives at even rows
+    N, F = 16, 4
+    split, base, group_idx, true_p = _toy_group_xy_inputs(N=N, F=F)
+    cpu = jax.devices("cpu")[0]
+
+    x, y = nntr.make_group_xy(split, base, group_idx, jax.random.PRNGKey(0),
+                              cpu, permute=False)
     x, y = np.asarray(x), np.asarray(y)[:, 0]
-    params = x[:, F:]
-    true_p = np.asarray(true_params)
 
-    assert y.sum() == N // 2  # half positive, half negative
+    assert x.shape[0] == 2 * N
+    assert y.sum() == N
+    assert (y[0::2] == 1).all() and (y[1::2] == 0).all()  # interleaved pos/neg
+
+    base_np = np.asarray(base)
+    params = x[:, F:]
     for i in range(N):
-        if y[i] == 1:
-            np.testing.assert_allclose(params[i], true_p[i])
-        else:  # swapped with a donor: the current-group column must differ
-            assert not np.isclose(params[i, 1], true_p[i, 1])
+        # rows 2i and 2i+1 both carry sample i's base features
+        np.testing.assert_array_equal(x[2 * i, :F], base_np[i])
+        np.testing.assert_array_equal(x[2 * i + 1, :F], base_np[i])
+        # positive row keeps the true params; negative row is donor-swapped
+        np.testing.assert_allclose(params[2 * i], true_p[i])
+        donor = (i + 1) % N  # cyclic donor when permute=False
+        assert donor != i  # never its own donor
+        assert np.isclose(params[2 * i + 1, 1], true_p[donor, 1])
+        np.testing.assert_allclose(params[2 * i + 1, [0, 2]], true_p[i, [0, 2]])
+
+
+def test_make_group_xy_donor_never_self_when_permuted():
+    # default permute=True: random cyclic-shift donors, still never self
+    N, F = 16, 4
+    split, base, group_idx, true_p = _toy_group_xy_inputs(N=N, F=F)
+    cpu = jax.devices("cpu")[0]
+
+    x, y = nntr.make_group_xy(split, base, group_idx, jax.random.PRNGKey(0), cpu)
+    params, y = np.asarray(x)[:, F:], np.asarray(y)[:, 0]
+
+    assert y.sum() == N
+    for i in range(N):
+        # negative row swapped with a donor: the current-group column must differ
+        assert not np.isclose(params[2 * i + 1, 1], true_p[i, 1])
+
+
+def test_make_group_xy_permute_false_is_key_independent():
+    split, base, group_idx, _ = _toy_group_xy_inputs()
+    cpu = jax.devices("cpu")[0]
+
+    x1, y1 = nntr.make_group_xy(split, base, group_idx, jax.random.PRNGKey(0),
+                                cpu, permute=False)
+    x2, y2 = nntr.make_group_xy(split, base, group_idx, jax.random.PRNGKey(123),
+                                cpu, permute=False)
+    np.testing.assert_array_equal(np.asarray(x1), np.asarray(x2))
+    np.testing.assert_array_equal(np.asarray(y1), np.asarray(y2))
+
+
+def test_make_group_xy_permute_true_randomizes_donors_only():
+    # labels are the fixed interleaved pattern; only the donor swaps differ
+    split, base, group_idx, _ = _toy_group_xy_inputs()
+    cpu = jax.devices("cpu")[0]
+
+    x1, y1 = nntr.make_group_xy(split, base, group_idx, jax.random.PRNGKey(0), cpu)
+    x2, y2 = nntr.make_group_xy(split, base, group_idx, jax.random.PRNGKey(123), cpu)
+    np.testing.assert_array_equal(np.asarray(y1), np.asarray(y2))
+    assert not np.array_equal(np.asarray(x1), np.asarray(x2))  # default permute=True
+
+
+# ------------------------------------------------------------- make_group_data
+def _toy_dataset(N=16, F=2, seed=2):
+    rng = np.random.default_rng(seed)
+    dataset = {}
+    for name in ("train", "val", "test"):
+        dataset[name] = {
+            "data": jnp.asarray(rng.normal(size=(N, F))),
+            "mask": jnp.ones((N, 1)),
+            "m_norm": jnp.zeros((N, 1)),
+            "noise_scale": jnp.zeros((N, F)),
+            "true_params": jnp.asarray(rng.uniform(size=(N, 3))),
+        }
+    group_idx = (jnp.array([1]), jnp.array([0, 1, 2]))
+    return dataset, group_idx
+
+
+def test_make_group_data_permute_false_resampler_is_deterministic():
+    # zero noise_scale + permute=False: resampled train batches do not depend
+    # on the key at all; rows are the 2N interleaved pos/neg pairs
+    N = 16
+    dataset, group_idx = _toy_dataset(N=N)
+    cpu = jax.devices("cpu")[0]
+
+    data = nntr.make_group_data(dataset, group_idx, jax.random.PRNGKey(0), cpu,
+                                permute=False)
+    x1, y1 = data["resample_train"](jax.random.PRNGKey(0))
+    x2, y2 = data["resample_train"](jax.random.PRNGKey(99))
+    assert x1.shape[0] == 2 * N
+    assert int(np.asarray(y1).sum()) == N
+    np.testing.assert_array_equal(np.asarray(x1), np.asarray(x2))
+    np.testing.assert_array_equal(np.asarray(y1), np.asarray(y2))
+
+
+def test_make_group_data_doubles_rows_on_all_splits():
+    # train resampler, val and test all emit the 2N interleaved pos/neg rows
+    N = 16
+    dataset, group_idx = _toy_dataset(N=N, seed=3)
+    cpu = jax.devices("cpu")[0]
+
+    data = nntr.make_group_data(dataset, group_idx, jax.random.PRNGKey(0), cpu,
+                                permute=False)
+    for name in ("val", "test"):
+        assert data[name][0].shape[0] == 2 * N
+        assert int(np.asarray(data[name][1]).sum()) == N
 
 
 # ------------------------------------------------------------- average_states
@@ -202,3 +301,69 @@ def test_split_dataset_partitions_are_disjoint():
         np.asarray(out[s]["true_params"][:, 0]) for s in ("test", "val", "train")
     ])
     assert len(np.unique(seen)) == N  # disjoint and covering
+
+
+def _toy_arrays(N=50):
+    return {
+        "data": jnp.ones((N, 3)),
+        "mask": jnp.ones((N, 2)),
+        "m_norm": jnp.zeros(N),
+        "true_params": jnp.zeros((N, 2)),
+        "noise_scale": jnp.ones((N, 3)),
+    }
+
+
+def test_split_dataset_noise_false_zeroes_noise_scale_on_all_splits():
+    arrays = _toy_arrays()
+    cfg = {"val_frac": 0.2, "test_frac": 0.1, "noise": False}
+    out = nntr.split_dataset(arrays, jax.random.PRNGKey(0), cfg)
+
+    for s in ("train", "val", "test"):
+        assert bool(jnp.all(out[s]["noise_scale"] == 0.0))
+    # the caller's arrays are not mutated
+    assert bool(jnp.all(arrays["noise_scale"] == 1.0))
+
+
+def test_split_dataset_noise_default_keeps_noise_scale():
+    arrays = _toy_arrays()
+    cfg = {"val_frac": 0.2, "test_frac": 0.1}  # no "noise" key: default True
+    out = nntr.split_dataset(arrays, jax.random.PRNGKey(0), cfg)
+
+    for s in ("train", "val", "test"):
+        assert bool(jnp.all(out[s]["noise_scale"] == 1.0))
+
+
+def test_freeze_noise_with_zero_scale_leaves_data_unchanged():
+    N = 10
+    data = jnp.arange(N, dtype=jnp.float32)[:, None]
+    dataset = {
+        name: {"data": data, "noise_scale": jnp.zeros((N, 1))}
+        for name in ("val", "test")
+    }
+    out = nntr.freeze_noise(dataset, jax.random.PRNGKey(0))
+
+    for name in ("val", "test"):
+        np.testing.assert_array_equal(np.asarray(out[name]["data"]),
+                                      np.asarray(data))
+        assert "noise_scale" not in out[name]
+
+
+def test_make_base_inputs_zero_noise_scale_is_key_independent():
+    # with noise=False the per-epoch draw multiplies a zero scale: a no-op
+    split = {
+        "data": jnp.arange(8, dtype=jnp.float32).reshape(4, 2),
+        "mask": jnp.ones((4, 1)),
+        "m_norm": jnp.zeros((4, 1)),
+        "noise_scale": jnp.zeros((4, 2)),
+    }
+    a = nntr.make_base_inputs(split, jax.random.PRNGKey(0))
+    b = nntr.make_base_inputs(split, jax.random.PRNGKey(1))
+    np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+# ------------------------------------------------------------- default_cfg
+def test_default_cfg_has_sampling_flags():
+    cfg = nntr.default_cfg()
+    assert cfg["permute"] is True
+    assert cfg["noise"] is True
+    assert "duplicate" not in cfg  # no half/half mode anymore: always 2N rows

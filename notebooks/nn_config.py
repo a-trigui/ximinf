@@ -2,12 +2,15 @@
 import jax.numpy as jnp  # Numpy for JAX
 from flax import nnx
 
+initialiser = nnx.initializers.he_normal()
+
 # SIMPLEST
 class Phi(nnx.Module):
     def __init__(
         self,
         Nsize_p,
         n_cols,
+        n_params,
         drop_rate,
         n_hidden_layers,
         *,
@@ -17,7 +20,7 @@ class Phi(nnx.Module):
             n_cols,
             Nsize_p,
             use_bias=True,
-            kernel_init=nnx.initializers.lecun_normal(),
+            kernel_init=initialiser,
             rngs=rngs,
         )
 
@@ -26,7 +29,7 @@ class Phi(nnx.Module):
                 Nsize_p,
                 Nsize_p,
                 use_bias=True,
-                kernel_init=nnx.initializers.lecun_normal(),
+                kernel_init=initialiser,
                 rngs=rngs,
             )
             for _ in range(n_hidden_layers)
@@ -36,18 +39,19 @@ class Phi(nnx.Module):
             Nsize_p,
             Nsize_p,
             use_bias=True,
-            kernel_init=nnx.initializers.normal(stddev=0.01),
+            kernel_init=initialiser,
             rngs=rngs,
         )
 
         self.dropout = nnx.Dropout(drop_rate, rngs=rngs)
+        # self.dropout = nnx.Dropout(drop_rate, broadcast_dims=(1,), rngs=rngs)
 
-    def __call__(self, data):
+    def __call__(self, data, mask):
         h = data
 
         h = self.input(h)
         h = nnx.gelu(h)
-        h = self.dropout(h)
+        # h = self.dropout(h)
 
         for layer in self.hidden:
             h = layer(h)
@@ -72,7 +76,7 @@ class Rho(nnx.Module):
             Nsize_p + n_params + 1,
             Nsize_r,
             use_bias=True,
-            kernel_init=nnx.initializers.lecun_normal(),
+            kernel_init=initialiser,
             rngs=rngs,
         )
 
@@ -81,7 +85,7 @@ class Rho(nnx.Module):
                 Nsize_r,
                 Nsize_r,
                 use_bias=True,
-                kernel_init=nnx.initializers.lecun_normal(),
+                kernel_init=initialiser,
                 rngs=rngs,
             )
             for _ in range(n_hidden_layers)
@@ -91,7 +95,7 @@ class Rho(nnx.Module):
             Nsize_r,
             1,
             use_bias=True,
-            kernel_init=nnx.initializers.normal(stddev=0.01),
+            kernel_init=nnx.initializers.zeros,
             rngs=rngs,
         )
 
@@ -102,7 +106,7 @@ class Rho(nnx.Module):
 
         x = self.input(x)
         x = nnx.gelu(x)
-        x = self.dropout(x)
+        # x = self.dropout(x)
 
         for layer in self.hidden:
             x = layer(x)
@@ -131,6 +135,7 @@ class DeepSetClassifier(nnx.Module):
         self.phi = Phi(
             Nsize_p,
             self.n_cols,
+            self.n_params,
             phi_drop_rate,
             depth_p,
             rngs=rngs,
@@ -170,9 +175,10 @@ class DeepSetClassifier(nnx.Module):
 
         theta = input_data[:, -self.n_params:]
 
-        # The mask is not needed inside Phi: padded rows are zeroed after
-        # the per-object encoding, right before pooling (features * mask_exp).
-        features = self.phi(data)
+        features = self.phi(
+            data,
+            mask[..., None],
+        )
 
         mask_exp = mask[..., None]
 
@@ -184,6 +190,8 @@ class DeepSetClassifier(nnx.Module):
         pooled = self.norm(
             jnp.sum(features, axis=1) / mask_sum
         )
+
+        # pooled = jnp.sum(features, axis=1) / mask_sum
 
         pooled_M = jnp.concatenate(
             [pooled, M_norm],

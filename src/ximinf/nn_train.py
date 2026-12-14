@@ -197,7 +197,9 @@ def default_cfg():
     dict
         Default configuration dictionary containing optimizer parameters,
         batch size, learning rate schedule, early stopping thresholds,
-        validation-loss smoothing window, and dataset split ratios.
+        validation-loss smoothing window, dataset split ratios, and the
+        sampling flags ``"permute"`` (random per-epoch donor permutation) and
+        ``"noise"`` (add noise on top of the data).
     """
     return dict(
         epochs=500, patience=10, lr=1e-4, batch_size=500,
@@ -205,6 +207,7 @@ def default_cfg():
         val_frac=0.15, test_frac=0.15,
         min_delta=1e-4, smooth_window=5,
         plot=True, plot_step=1, swa_k=10,
+        permute=True, noise=True,
     )
 
 
@@ -227,7 +230,13 @@ def split_dataset(arrays, key, cfg):
         JAX PRNG key used to randomly permute sample indices.
     cfg : dict
         Configuration dictionary containing split proportions ``"val_frac"``
-        and ``"test_frac"``.
+        and ``"test_frac"``, and optionally ``"noise"`` (default ``True``).
+        When ``"noise"`` is ``False``, ``"noise_scale"`` is zeroed on a copy
+        of ``arrays`` before splitting, so no noise is added to any split
+        (neither the per-epoch training noise nor the frozen val/test noise);
+        use this when the noise is already present in ``"data"``. If
+        ``"noise_scale"`` is absent, there is nothing to disable and the
+        flag is a no-op.
 
     Returns
     -------
@@ -245,6 +254,9 @@ def split_dataset(arrays, key, cfg):
             f"'m_norm' must be 1-D with shape (N,), got {arrays['m_norm'].shape}; "
             "split_dataset adds the trailing axis itself."
         )
+    if not cfg.get("noise", True) and "noise_scale" in arrays:
+        # work on a copy: the caller's arrays must not be mutated
+        arrays = {**arrays, "noise_scale": jnp.zeros_like(arrays["noise_scale"])}
     N = arrays["data"].shape[0]
     perm = jax.random.permutation(key, N)
     n_test = int(cfg["test_frac"] * N)
@@ -361,7 +373,7 @@ def make_base_inputs(split, key=None):
     return jnp.concatenate([data, split["mask"], split["m_norm"]], axis=-1)
 
 
-def make_resampler(split, group_idx, device):
+def make_resampler(split, group_idx, device, permute=True):
     """
     Create a resampling function that generates fresh noisy batches and labels.
 
@@ -373,6 +385,9 @@ def make_resampler(split, group_idx, device):
         Tuple of ``(current_idx, visible_idx)`` parameter index arrays.
     device : jax.Device
         JAX device onto which generated batches are moved.
+    permute : bool, optional
+        Forwarded to :func:`make_group_xy`: whether the per-epoch donor
+        assignment is randomly permuted. Default is ``True``.
 
     Returns
     -------
@@ -383,55 +398,68 @@ def make_resampler(split, group_idx, device):
     def resample(key):
         key_noise, key_xy = jax.random.split(key)
         base = make_base_inputs(split, key_noise)          # fresh noise every epoch
-        return make_group_xy(split, base, group_idx, key_xy, device)
+        return make_group_xy(split, base, group_idx, key_xy, device, permute=permute)
     return resample
 
 
-def make_group_xy(split, base, group_idx, key, device):
+def make_group_xy(split, base, group_idx, key, device, permute=True):
     """
     Generate inputs and binary classification labels for ratio estimation.
 
-    Randomly partitions samples into positive instances (holding true
-    parameters, label 1) and negative instances (whose current group parameters
-    are swapped with donor samples, label 0).
+    Every sample is emitted twice in interleaved rows: row ``2i`` is a
+    positive instance (holding the sample's true parameters, label 1) and row
+    ``2i + 1`` is a negative instance (same base features, current-group
+    parameters swapped with a donor sample, label 0). The output therefore has
+    ``2N`` rows with exactly ``N`` positive and ``N`` negative labels, and
+    every batch of even size is class-balanced under in-order batching. With
+    ``permute=True`` the donor assignment is a random cyclic shift; with
+    ``permute=False`` the donor of sample ``i`` is sample ``(i + 1) % n``.
 
     Parameters
     ----------
     split : dict
         Dataset split dictionary containing ``"true_params"``.
     base : jax.Array
-        Base feature tensor for all samples.
+        Base feature tensor for all samples, shape ``(N, F)``.
     group_idx : tuple of (jax.Array, jax.Array)
         Tuple ``(cur, vis)`` of current parameter indices and all visible
         parameter indices up to this group.
     key : jax.Array
-        JAX PRNG key.
+        JAX PRNG key; used only to draw the donor permutation when
+        ``permute=True``.
     device : jax.Device
         Target JAX device for placing output tensors.
+    permute : bool, optional
+        Whether to draw a random donor permutation. Default is ``True``.
 
     Returns
     -------
     x : jax.Array
         Concatenated feature tensor containing base features and visible
-        parameters.
+        parameters, shape ``(2N, F + len(vis))``.
     y : jax.Array
-        Binary target tensor of shape ``(N, 1)``.
+        Binary target tensor of shape ``(2N, 1)`` with the interleaved
+        ``1, 0, 1, 0, ...`` pattern.
     """
     cur, vis = group_idx
     n = base.shape[0]
     assert n > 1, "need at least 2 samples so that donors are never self"
-    key_split, key_donor = jax.random.split(key)
 
-    # random positive/negative assignment
-    perm = jax.random.permutation(key_split, n)
-    is_pos = jnp.zeros(n, dtype=bool).at[perm[: n // 2]].set(True)
-
-    # donor for each sample: a random cyclic shift, so no sample is its own donor
-    p = jax.random.permutation(key_donor, n)
+    # donor permutation: random when permute, identity (cyclic) otherwise
+    p = jax.random.permutation(key, n) if permute else jnp.arange(n)
+    # donor for each sample: a cyclic shift of p, so no sample is its own donor
     src = jnp.zeros(n, dtype=int).at[p].set(jnp.roll(p, -1))   # src[p[i]] = p[(i+1) % n]
 
     true_p = split["true_params"]
     swapped = true_p.at[:, cur].set(true_p[src][:, cur])
+
+    # every sample twice, interleaved: row 2i positive (true params), row 2i+1
+    # negative (donor-swapped)
+    base = jnp.repeat(base, 2, axis=0)
+    true_p = jnp.repeat(true_p, 2, axis=0)
+    swapped = jnp.repeat(swapped, 2, axis=0)
+    is_pos = jnp.arange(2 * n) % 2 == 0
+
     params = jnp.where(is_pos[:, None], true_p, swapped)
 
     x = jnp.concatenate([base, params[:, vis]], axis=-1)
@@ -440,7 +468,7 @@ def make_group_xy(split, base, group_idx, key, device):
 
 
 
-def make_group_data(dataset, group_idx, key, device):
+def make_group_data(dataset, group_idx, key, device, permute=True):
     """
     Construct training resampler and fixed validation/test datasets for a group.
 
@@ -455,6 +483,10 @@ def make_group_data(dataset, group_idx, key, device):
         JAX PRNG key.
     device : jax.Device
         Target JAX device for tensor placement.
+    permute : bool, optional
+        Forwarded to :func:`make_resampler` and to the fixed val/test
+        :func:`make_group_xy` calls: whether the donor assignment is randomly
+        permuted. Default is ``True``.
 
     Returns
     -------
@@ -466,10 +498,12 @@ def make_group_data(dataset, group_idx, key, device):
     fixed = {}
     for name, k in [("val", k_val), ("test", k_test)]:
         base = make_base_inputs(dataset[name])
-        fixed[name] = make_group_xy(dataset[name], base, group_idx, k, device)
+        fixed[name] = make_group_xy(dataset[name], base, group_idx, k, device,
+                                     permute=permute)
 
     return {
-        "resample_train": make_resampler(dataset["train"], group_idx, device),
+        "resample_train": make_resampler(dataset["train"], group_idx, device,
+                                         permute=permute),
         "val": fixed["val"],
         "test": fixed["test"],
     }
@@ -799,8 +833,9 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
     for epoch in range(cfg["epochs"]):
         key, resample_key = jax.random.split(key)
 
-        # fresh labels (random pos/neg split, donors, noise); rows are already
-        # randomly ordered with respect to the labels, so no extra shuffle needed
+        # fresh donor assignment and noise each epoch; rows alternate
+        # positive/negative (make_group_xy emits 2N interleaved rows), so no
+        # extra shuffle is needed
         train_x, train_y = resample_fn(resample_key)
 
         tr_loss, tr_acc = run_epoch(model, train_x, train_y, cfg["batch_size"], gpu, optimizer)
@@ -859,7 +894,9 @@ def train_all_groups(models, param_groups, dataset, key, cfg, ctx):
     key : jax.Array
         JAX PRNG key.
     cfg : dict
-        Training configuration dictionary.
+        Training configuration dictionary. ``"permute"`` (default ``True``)
+        controls whether the per-epoch donor assignment is randomly
+        permuted; ``"noise"`` is consumed upstream by :func:`split_dataset`.
     ctx : dict
         Context dictionary containing ``"param_names"``, ``"cpu"``,
         ``"gpu"``, ``"M"``, and ``"N"``.
@@ -882,7 +919,8 @@ def train_all_groups(models, param_groups, dataset, key, cfg, ctx):
         print(f"\n=== Training model for group {g}: {group} ===")
 
         key, data_key = jax.random.split(key)
-        data = make_group_data(dataset, gidx, data_key, ctx["cpu"])
+        data = make_group_data(dataset, gidx, data_key, ctx["cpu"],
+                               permute=cfg.get("permute", True))
         
         n_train = int(ctx["N"] * (1 - cfg["val_frac"] - cfg["test_frac"]))
         
