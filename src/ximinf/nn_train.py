@@ -508,9 +508,42 @@ def make_lr_schedule(cfg):
     return optax.join_schedules([warmup, decay], [warmup_steps])
 
 
+def weight_decay_mask(params):
+    """
+    Build the boolean mask selecting which parameters receive weight decay.
+
+    Only 2-D kernels with more than one output unit are decayed. Biases,
+    LayerNorm scale/bias (all 1-D), and the final ``(N, 1)`` logit head are
+    excluded: decoupled weight decay shrinks them toward zero, which fights
+    the LayerNorm's unit-scale restoration and flattens the NRE logit
+    (pulling the posterior toward the prior), with no downstream layer left
+    to absorb the shrinkage. Decay on hidden kernels, by contrast, is largely
+    renormalized away by the LayerNorm after pooling.
+
+    Parameters
+    ----------
+    params : pytree of jax.Array
+        Parameter pytree, as seen by the optax transform.
+
+    Returns
+    -------
+    pytree of bool
+        Boolean pytree with the same structure as ``params``: ``True`` where
+        weight decay applies, ``False`` where the plain Adam update is kept.
+    """
+    return jax.tree.map(
+        lambda p: getattr(p, "ndim", 0) == 2 and p.shape[-1] > 1,
+        params,
+    )
+
+
 def make_optimizer(model, cfg):
     """
     Instantiate an AdamW optimizer with a warmup + exponential decay schedule.
+
+    Weight decay is masked via :func:`weight_decay_mask`: only 2-D hidden
+    kernels are decayed; biases, LayerNorm parameters, and the final
+    ``(N, 1)`` logit head receive the plain Adam update only.
 
     Parameters
     ----------
@@ -528,7 +561,7 @@ def make_optimizer(model, cfg):
     return nnx.Optimizer(
         model,
         optax.adamw(learning_rate=make_lr_schedule(cfg), b1=cfg["b1"],
-                    weight_decay=cfg["wd"]),
+                    weight_decay=cfg["wd"], mask=weight_decay_mask),
     )
 
 

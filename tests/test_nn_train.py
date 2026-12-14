@@ -90,6 +90,65 @@ def test_make_optimizer_builds_with_warmup():
     assert isinstance(opt, nnx.Optimizer)
 
 
+# ------------------------------------------------------------- weight_decay_mask
+def test_weight_decay_mask_decays_only_hidden_kernels():
+    params = {
+        "hidden": {"kernel": jnp.zeros((4, 4)), "bias": jnp.zeros(4)},
+        "norm": {"scale": jnp.ones(4), "bias": jnp.zeros(4)},
+        "head": {"kernel": jnp.zeros((4, 1)), "bias": jnp.zeros(1)},
+    }
+    mask = nntr.weight_decay_mask(params)
+    assert bool(mask["hidden"]["kernel"])
+    assert not mask["hidden"]["bias"]
+    assert not mask["norm"]["scale"]
+    assert not mask["norm"]["bias"]
+    assert not mask["head"]["kernel"]
+    assert not mask["head"]["bias"]
+
+
+def test_make_optimizer_weight_decay_skips_norm_bias_and_logit_head():
+    from flax import nnx
+
+    class Toy(nnx.Module):
+        def __init__(self, rngs):
+            self.hidden = nnx.Linear(4, 4, rngs=rngs)
+            self.norm = nnx.LayerNorm(4, rngs=rngs)
+            self.head = nnx.Linear(4, 1, rngs=rngs)
+
+        def __call__(self, x):
+            return self.head(self.norm(self.hidden(x)))
+
+    model = Toy(nnx.Rngs(0))
+    cfg = {"lr": 1e-3, "warmup_steps": 0, "decay_steps": 100,
+           "decay_rate": 0.9, "b1": 0.9, "wd": 0.5}
+    opt = nntr.make_optimizer(model, cfg)
+
+    def zero_loss(m):
+        # zero gradients: the only update is the decoupled decay term
+        return 0.0 * (jnp.sum(m.hidden.kernel) + jnp.sum(m.norm.scale)
+                      + jnp.sum(m.head.kernel))
+
+    @nnx.jit
+    def step(model, opt):
+        _, grads = nnx.value_and_grad(zero_loss)(model)
+        opt.update(grads)
+
+    before = dict(jax.tree_util.tree_flatten_with_path(nnx.state(model, nnx.Param))[0])
+    step(model, opt)
+    after = dict(jax.tree_util.tree_flatten_with_path(nnx.state(model, nnx.Param))[0])
+
+    shrink = 1.0 - cfg["lr"] * cfg["wd"]
+    for path in before:
+        name = ".".join(str(getattr(p, "key", getattr(p, "name", p))) for p in path)
+        if "hidden" in name and "kernel" in name:
+            # 2-D hidden kernel: pure shrink by (1 - lr * wd)
+            np.testing.assert_allclose(after[path], before[path] * shrink,
+                                       rtol=1e-6)
+        else:
+            # biases, LayerNorm scale/bias, (N, 1) logit head: untouched
+            np.testing.assert_array_equal(after[path], before[path])
+
+
 # ------------------------------------------------------------- make_group_xy
 def test_make_group_xy_donor_never_self():
     rng = np.random.default_rng(0)

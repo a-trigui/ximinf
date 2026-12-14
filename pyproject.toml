@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ximinf"
-version = "0.0.223"
+version = "0.0.224"
 description = "Simulation Based Inference of Cosmological parameters in Jax using type Ia supernovae. "
 readme = "README.md"
 # numpy 2.3 (the verified stack) has Requires-Python >= 3.11, so 3.10 cannot
@@ -36,6 +36,8 @@ dependencies = [
     "joblib",
     "seaborn",
     "getdist",
+    # exact-likelihood reference MCMC in notebooks/13_nre_simple_catalogue.ipynb
+    "emcee>=3.1,<4",
     "cosmologix",
     "matplotlib",
     "IPython",
