@@ -96,3 +96,50 @@ def test_prior_bounds_and_stack_thetas():
     params = {"a": [1.0, 2.0, 3.0], "b": [10.0, 20.0, 30.0]}
     theta = nnt.stack_thetas(params, ["b", "a"])
     np.testing.assert_allclose(theta, [[10.0, 1.0], [20.0, 2.0], [30.0, 3.0]])
+
+
+# ------------------------------------------------------------- NN posteriors
+def test_sample_nn_posteriors_return_info():
+    import jax
+    import jax.numpy as jnp
+
+    from ximinf import data_helper as dh
+    from ximinf import nn_inference as nninf
+
+    # plain callable suffices: log_prob_fn_groups only calls model(x).squeeze();
+    # theta is the last column of the model input
+    def fake_model(x):
+        return -0.5 * x[..., -1:] ** 2  # standard-normal log-ratio in theta
+
+    param_names, param_groups = ["a"], ["a"]
+    priors = {"a": {"range": np.array([-5.0, 5.0]), "type": "uniform"}}
+    param_stats = {"a": {"mu": 0.0, "sigma": 1.0}}
+    norm_priors = dh.normalize_priors(priors, param_stats)
+    group_names_list = dh.group_names_as_lists(param_groups)
+    visible_indices, group_indices = nninf.preprocess_groups(param_groups, param_names)
+
+    N, F = 3, 5
+    x_list = jnp.zeros((N, F))
+    theta_init = jnp.zeros((N, 1))
+    key = jax.random.PRNGKey(0)
+
+    post, _ = nnt.sample_nn_posteriors(
+        [fake_model], x_list, theta_init, norm_priors, param_names,
+        visible_indices, group_indices, group_names_list, param_stats,
+        n_warmup=100, n_samples=50, rng_key=key,
+    )
+    assert post.shape == (N, 50, 1)  # default: unchanged 2-tuple
+
+    post2, _, infos = nnt.sample_nn_posteriors(
+        [fake_model], x_list, theta_init, norm_priors, param_names,
+        visible_indices, group_indices, group_names_list, param_stats,
+        n_warmup=100, n_samples=50, rng_key=key, return_info=True,
+    )
+    assert post2.shape == (N, 50, 1)
+    # same key -> same chains whether or not info is requested
+    np.testing.assert_allclose(np.asarray(post), np.asarray(post2), atol=1e-6)
+    assert set(infos) == set(nninf.NUTS_DIAG_FIELDS)
+    assert infos["is_divergent"].shape == (N, 50)
+    assert infos["acceptance_rate"].shape == (N, 50)
+    # chains must be mostly clean after warmup
+    assert np.mean(np.asarray(infos["is_divergent"], dtype=float)) < 0.05

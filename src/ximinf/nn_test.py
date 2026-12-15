@@ -490,7 +490,7 @@ def make_log_post(models, xi, norm_priors, visible_indices,
 def sample_nn_posteriors(
     models_per_group, x_list, theta_init_list, norm_priors, param_names,
     visible_indices, group_indices, group_names_list, param_stats,
-    n_warmup, n_samples, rng_key,
+    n_warmup, n_samples, rng_key, return_info=False,
 ):
     """
     Draw MCMC posterior samples using the neural likelihood ratio estimators.
@@ -526,6 +526,10 @@ def sample_nn_posteriors(
         Number of posterior samples to draw after warmup.
     rng_key : jax.Array
         JAX PRNG key.
+    return_info : bool, optional
+        When True, also return the stacked per-step NUTS diagnostic fields (see
+        ``nn_inference.NUTS_DIAG_FIELDS``) as a third return value, with shapes
+        ``(N, n_samples, ...)``. Default False.
 
     Returns
     -------
@@ -534,6 +538,9 @@ def sample_nn_posteriors(
         ``(N, n_samples, ndim)``.
     rng_key : jax.Array
         Updated JAX PRNG key.
+    infos : dict of jax.Array, only when ``return_info=True``
+        Third return value: ``{field: array}`` for each field in
+        ``nn_inference.NUTS_DIAG_FIELDS``, stacked over chains and samples.
     """
     def scan_step(rng_key, xi_theta):
         xi, theta_init = xi_theta
@@ -542,10 +549,20 @@ def sample_nn_posteriors(
             models_per_group, xi, norm_priors,
             visible_indices, group_indices, group_names_list,
         )
+        if return_info:
+            _, post, info = nninf.sample_posterior(
+                log_post, n_warmup, n_samples, theta_init, subkey, return_info=True
+            )
+            return rng_key, (post, info)
         _, post = nninf.sample_posterior(
             log_post, n_warmup, n_samples, theta_init, subkey
         )
         return rng_key, post
 
-    rng_key, post_norm = jax.lax.scan(scan_step, rng_key, (x_list, theta_init_list))
+    rng_key, out = jax.lax.scan(scan_step, rng_key, (x_list, theta_init_list))
+    if return_info:
+        post_norm, infos = out
+        posteriors = dh.unnormalize_array(post_norm, param_names, param_stats)
+        return posteriors, rng_key, infos
+    post_norm = out
     return dh.unnormalize_array(post_norm, param_names, param_stats), rng_key

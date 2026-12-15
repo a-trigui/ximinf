@@ -6,6 +6,12 @@ import blackjax
 from ximinf.data_helper import group_names_as_lists
 
 
+# Diagnostic fields of blackjax's NUTSInfo collected by inference_loop when
+# return_info=True. The remaining fields (momentum, trajectory endpoint
+# states) are bulky and not needed for chain-quality checks.
+NUTS_DIAG_FIELDS = ("is_divergent", "acceptance_rate", "num_integration_steps", "energy")
+
+
 # ----------------------------
 # Utilities
 # ----------------------------
@@ -102,7 +108,7 @@ def log_group_prior(theta, priors, group_names, group_indices):
     return logp
 
 
-def inference_loop(initial_state, kernel, num_samples, rng_key):
+def inference_loop(initial_state, kernel, num_samples, rng_key, return_info=False):
     """
     Draw posterior samples using a BlackJAX transition kernel.
 
@@ -117,6 +123,13 @@ def inference_loop(initial_state, kernel, num_samples, rng_key):
         Number of MCMC samples to generate.
     rng_key : jax.Array
         JAX pseudo-random number generator key.
+    return_info : bool, optional
+        When True, additionally stack the per-step diagnostic fields listed in
+        ``NUTS_DIAG_FIELDS`` (``is_divergent``, ``acceptance_rate``,
+        ``num_integration_steps``, ``energy``) into a dict of arrays with
+        leading dimension ``num_samples``. The flag is a Python bool resolved
+        at trace time, so the ``lax.scan`` output structure stays static.
+        Default False.
 
     Returns
     -------
@@ -125,18 +138,27 @@ def inference_loop(initial_state, kernel, num_samples, rng_key):
     positions : jax.Array
         Sampled parameter positions collected along the MCMC chain. The
         leading dimension has length `num_samples`.
+    info : dict of jax.Array, only when ``return_info=True``
+        Third return value: ``{field: array}`` for each field in
+        ``NUTS_DIAG_FIELDS``, stacked over the ``num_samples`` steps.
     """
     # No inner @jax.jit: lax.scan already compiles the loop body once per
     # call, and a freshly-created closure would never hit the jit cache.
     def one_step(state, rng_key):
-        state, _ = kernel(rng_key, state)
+        state, info = kernel(rng_key, state)
+        if return_info:
+            diag = {f: getattr(info, f) for f in NUTS_DIAG_FIELDS}
+            return state, (state.position, diag)
         return state, state.position
     
     rng_key, sample_key = jax.random.split(rng_key)
     keys = jax.random.split(sample_key, num_samples)
-    _, positions = jax.lax.scan(one_step, initial_state, keys)
+    _, out = jax.lax.scan(one_step, initial_state, keys)
 
-    return rng_key, positions
+    if return_info:
+        positions, info = out
+        return rng_key, positions, info
+    return rng_key, out
 
 def log_prob_single_group(
     theta_visible,
@@ -283,7 +305,8 @@ def build_kernel(log_prob, init_position, n_warmup, rng_key):
     kernel = blackjax.nuts(log_prob, **params).step
     return rng_key, kernel, warmup_state
 
-def sample_posterior(log_prob, n_warmup, n_samples, init_position, rng_key):
+def sample_posterior(log_prob, n_warmup, n_samples, init_position, rng_key,
+                     return_info=False):
     """
     Adapt a NUTS sampler and draw posterior samples.
 
@@ -299,6 +322,10 @@ def sample_posterior(log_prob, n_warmup, n_samples, init_position, rng_key):
         Initial parameter position for the warmup and sampling procedure.
     rng_key : jax.Array
         JAX pseudo-random number generator key.
+    return_info : bool, optional
+        When True, also return the stacked per-step diagnostic fields from
+        :func:`inference_loop` (see ``NUTS_DIAG_FIELDS``) as a third return
+        value. Default False.
 
     Returns
     -------
@@ -306,7 +333,12 @@ def sample_posterior(log_prob, n_warmup, n_samples, init_position, rng_key):
         Updated JAX random key after warmup and posterior sampling.
     positions : jax.Array
         Posterior parameter samples with leading dimension `n_samples`.
+    info : dict of jax.Array, only when ``return_info=True``
+        Third return value: ``{field: array}`` for each field in
+        ``NUTS_DIAG_FIELDS``, stacked over the ``n_samples`` sampling steps.
     """
     rng_key, kernel, warmup_state = build_kernel(log_prob, init_position, n_warmup, rng_key)
+    if return_info:
+        return inference_loop(warmup_state, kernel, n_samples, rng_key, return_info=True)
     rng_key, positions = inference_loop(warmup_state, kernel, n_samples, rng_key)
     return rng_key, positions
