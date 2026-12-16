@@ -197,7 +197,9 @@ def default_cfg():
     dict
         Default configuration dictionary containing optimizer parameters,
         batch size, learning rate schedule, early stopping thresholds,
-        validation-loss smoothing window, dataset split ratios, and the
+        validation-loss smoothing window, dataset split ratios,
+        ``"swa_radius"`` (epochs kept on each side of the last improved epoch
+        for stochastic weight averaging), and the
         sampling flags ``"permute"`` (random per-epoch donor permutation) and
         ``"noise"`` (add noise on top of the data).
     """
@@ -206,7 +208,7 @@ def default_cfg():
         wd=1e-3, b1=0.9, decay_steps=1000, decay_rate=0.9, warmup_steps=1000,
         val_frac=0.15, test_frac=0.15,
         min_delta=1e-4, smooth_window=5,
-        plot=True, plot_step=1, swa_k=10,
+        plot=True, plot_step=1, swa_radius=5,
         permute=True, noise=True,
     )
 
@@ -726,6 +728,31 @@ def moving_average(values, window):
     return (csum[n] - csum[start]) / (n - start)
 
 
+def _is_improvement(val_loss, best_val_loss, cfg):
+    """
+    Check whether ``val_loss`` improves on ``best_val_loss``.
+
+    Parameters
+    ----------
+    val_loss : float
+        Current (smoothed) validation loss.
+    best_val_loss : float
+        Lowest validation loss observed so far; ``np.inf`` before the first epoch.
+    cfg : dict
+        Configuration containing ``"min_delta"``.
+
+    Returns
+    -------
+    bool
+        True if the relative improvement over ``best_val_loss`` exceeds
+        ``cfg["min_delta"]``. The first epoch (``best_val_loss = np.inf``)
+        always counts as an improvement.
+    """
+    if np.isinf(best_val_loss):
+        return True
+    return (best_val_loss - val_loss) / abs(best_val_loss) > cfg["min_delta"]
+
+
 def should_stop(val_loss, best_val_loss, strikes, cfg):
     """
     Evaluate early stopping criteria on the validation loss.
@@ -752,10 +779,7 @@ def should_stop(val_loss, best_val_loss, strikes, cfg):
     new_strikes : int
         Updated count of consecutive non-improving epochs.
     """
-    if np.isinf(best_val_loss):
-        improved = True                       # first epoch is never a strike
-    else:
-        improved = (best_val_loss - val_loss) / abs(best_val_loss) > cfg["min_delta"]
+    improved = _is_improvement(val_loss, best_val_loss, cfg)
 
     strikes = 0 if improved else strikes + 1
     stop = strikes >= cfg["patience"]
@@ -778,6 +802,89 @@ def average_states(states):
     return jax.tree.map(lambda *xs: jnp.mean(jnp.stack(xs), axis=0), *states)
 
 
+def make_swa_window(radius):
+    """
+    Initialise the buffered SWA window centred on the last improved epoch.
+
+    Only ``2 * radius + 1`` snapshots are ever held, so memory does not grow
+    with training length. The window is frozen at the most recent epoch where
+    the smoothed validation loss improved (the same criterion ``should_stop``
+    uses) and accumulates up to ``radius`` epochs after it.
+
+    Parameters
+    ----------
+    radius : int
+        Number of epochs to keep on each side of the best epoch.
+
+    Returns
+    -------
+    window : dict
+        Dictionary with keys ``"radius"``, ``"pre"`` (deque of the last
+        ``radius`` snapshots), ``"pre_win"`` (list of snapshots up to and
+        including the best epoch), ``"post_win"`` (list of the up to
+        ``radius`` snapshots following the best epoch) and ``"best_epoch"``
+        (epoch index of the last improvement, or ``-1`` before the first).
+    """
+    return {"radius": radius,
+            "pre": deque(maxlen=radius),
+            "pre_win": [],
+            "post_win": [],
+            "best_epoch": -1}
+
+
+def update_swa_window(window, snapshot, improved, epoch):
+    """
+    Fold one epoch's snapshot into the SWA window.
+
+    Parameters
+    ----------
+    window : dict
+        Window created by :func:`make_swa_window`. Modified in place.
+    snapshot : nnx.State
+        Raw parameter state at the end of the epoch.
+    improved : bool
+        Whether the smoothed validation loss improved this epoch, as computed
+        by :func:`_is_improvement`.
+    epoch : int
+        Zero-based epoch index, recorded in ``window["best_epoch"]`` on
+        improvement.
+
+    Returns
+    -------
+    window : dict
+        The updated window.
+    """
+    if improved:
+        window["pre_win"] = list(window["pre"]) + [snapshot]
+        window["post_win"] = []
+        window["best_epoch"] = epoch
+    elif window["best_epoch"] >= 0 and len(window["post_win"]) < window["radius"]:
+        # keep the epochs closest to the best epoch, not the most recent ones
+        window["post_win"].append(snapshot)
+    window["pre"].append(snapshot)
+    return window
+
+
+def get_swa_window(window):
+    """
+    Collect the snapshots inside the SWA window.
+
+    Parameters
+    ----------
+    window : dict
+        Window created by :func:`make_swa_window` and updated by
+        :func:`update_swa_window`.
+
+    Returns
+    -------
+    list of nnx.State
+        At most ``2 * window["radius"] + 1`` snapshots, centred on the last
+        improved epoch (truncated at the boundaries of training). Empty only
+        when no epoch has ever improved.
+    """
+    return list(window["pre_win"]) + list(window["post_win"])
+
+
 # ===============================================================
 # 7. Training loop for one group
 # ===============================================================
@@ -786,8 +893,10 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
     Train a single parameter group model over multiple epochs.
 
     Performs dynamic batch resampling, tracks loss and accuracy metrics,
-    applies stochastic weight averaging (SWA) over the final checkpoints,
-    and terminates upon early stopping or reaching maximum epochs. Early
+    applies stochastic weight averaging (SWA) over the ``cfg["swa_radius"]``
+    epochs on each side of the last epoch whose smoothed validation loss
+    improved (the same criterion used for early stopping), and terminates
+    upon early stopping or reaching maximum epochs. Early
     stopping strikes are computed on the trailing moving average of the
     validation loss over ``cfg["smooth_window"]`` epochs (recorded as
     ``history["val_loss_smooth"]``), not on the raw per-epoch value.
@@ -819,6 +928,9 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
         Trained model with averaged weights updated and set to evaluation mode.
     history : dict of list
         Dictionary recording loss and accuracy trajectories over epochs.
+        Also stores ``"best_epoch"`` (int): the epoch of the last smoothed
+        validation-loss improvement around which the SWA window is centred,
+        or ``-1`` if no epoch improved (only possible with ``epochs=0``).
     key : jax.Array
         Updated JAX PRNG key.
     """
@@ -828,7 +940,7 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
     best_val_loss, strikes = np.inf, 0
     smooth_window = cfg.get("smooth_window", 1)
 
-    snapshots = deque(maxlen=cfg.get("swa_k", 10))
+    swa_window = make_swa_window(cfg.get("swa_radius", 5))
 
     for epoch in range(cfg["epochs"]):
         key, resample_key = jax.random.split(key)
@@ -843,7 +955,7 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
         va_loss, va_acc = run_epoch(model, val_x, val_y, cfg["batch_size"], gpu)
 
         # snapshot the raw weights at the end of every epoch
-        snapshots.append(jax.tree.map(jnp.copy, nnx.state(model, nnx.Param)))
+        snapshot = jax.tree.map(jnp.copy, nnx.state(model, nnx.Param))
 
         history["train_loss"].append(tr_loss)
         history["train_accuracy"].append(tr_acc)
@@ -851,6 +963,9 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
         smoothed_loss = float(moving_average(history["val_loss"], smooth_window)[-1])
         history["val_loss_smooth"].append(smoothed_loss)
         history["val_accuracy"].append(va_acc)
+
+        improved = _is_improvement(smoothed_loss, best_val_loss, cfg)
+        update_swa_window(swa_window, snapshot, improved, epoch)
 
         stop, best_val_loss, strikes = should_stop(smoothed_loss, best_val_loss, strikes, cfg)
         if stop:
@@ -865,9 +980,11 @@ def train_loop(model, optimizer, resample_fn, val_xy, key, cfg, gpu, plot_info):
     else:
         print(f"\n Reached maximum epochs: {cfg['epochs']} \n")
 
-    # raw_state = nnx.state(model, nnx.Param)
-    if snapshots:  # empty when epochs == 0: nothing to average
-        swa_state = average_states(list(snapshots))
+    history["best_epoch"] = swa_window["best_epoch"]
+
+    selected = get_swa_window(swa_window)
+    if selected:  # empty when epochs == 0: nothing to average
+        swa_state = average_states(selected)
         nnx.update(model, swa_state)
     model.eval()
     return model, history, key

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ximinf"
-version = "0.0.226"
+version = "0.0.227"
 description = "Simulation Based Inference of Cosmological parameters in Jax using type Ia supernovae. "
 readme = "README.md"
 # numpy 2.3 (the verified stack) has Requires-Python >= 3.11, so 3.10 cannot

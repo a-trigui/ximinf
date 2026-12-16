@@ -271,6 +271,85 @@ def test_make_group_data_doubles_rows_on_all_splits():
         assert int(np.asarray(data[name][1]).sum()) == N
 
 
+# ------------------------------------------------------------- _is_improvement
+def test_is_improvement_first_epoch_is_true():
+    assert nntr._is_improvement(1.0, np.inf, CFG)
+
+
+def test_is_improvement_requires_relative_min_delta():
+    # exactly at min_delta (1e-4 relative) is not an improvement, above is
+    assert not nntr._is_improvement(1.0 - 1e-4, 1.0, CFG)
+    assert nntr._is_improvement(1.0 - 2e-4, 1.0, CFG)
+
+
+def test_is_improvement_matches_should_stop_strike_reset():
+    best, strikes = np.inf, 0
+    for v in [1.0, 1.0, 0.9, 1.0, 1.0, 0.8]:
+        improved = bool(nntr._is_improvement(v, best, CFG))
+        _, best, strikes = nntr.should_stop(v, best, strikes, CFG)
+        assert (strikes == 0) == improved
+
+
+# ------------------------------------------------------------- swa window
+def _drive_swa_window(flags, radius):
+    win = nntr.make_swa_window(radius)
+    for epoch, improved in enumerate(flags):
+        nntr.update_swa_window(win, f"snap_{epoch}", improved, epoch)
+    return win
+
+
+def test_swa_window_centres_on_last_improvement():
+    # improvements at epochs 0, 2, 5 of 8; radius 2 -> window covers epochs 3..7
+    flags = [True, False, True, False, False, True, False, False]
+    win = _drive_swa_window(flags, radius=2)
+    assert win["best_epoch"] == 5
+    assert nntr.get_swa_window(win) == ["snap_3", "snap_4", "snap_5", "snap_6", "snap_7"]
+
+
+def test_swa_window_truncates_at_start_of_training():
+    # best at epoch 0: window is truncated on the left
+    flags = [True, False, False, False]
+    win = _drive_swa_window(flags, radius=2)
+    assert win["best_epoch"] == 0
+    assert nntr.get_swa_window(win) == ["snap_0", "snap_1", "snap_2"]
+
+
+def test_swa_window_keeps_only_epochs_closest_to_best():
+    # improvement at epoch 1, then many non-improving epochs: post side keeps
+    # the radius epochs closest to the best epoch
+    flags = [True, True] + [False] * 6
+    win = _drive_swa_window(flags, radius=2)
+    assert nntr.get_swa_window(win) == ["snap_0", "snap_1", "snap_2", "snap_3"]
+
+
+def test_swa_window_reimprovement_recentres():
+    # a later improvement drops the earlier post-best snapshots
+    flags = [True, False, False, True, False]
+    win = _drive_swa_window(flags, radius=1)
+    assert nntr.get_swa_window(win) == ["snap_2", "snap_3", "snap_4"]
+
+
+def test_swa_window_radius_zero_keeps_only_best_epoch():
+    flags = [True, False, True, False]
+    win = _drive_swa_window(flags, radius=0)
+    assert nntr.get_swa_window(win) == ["snap_2"]
+
+
+def test_swa_window_never_exceeds_two_radius_plus_one():
+    flags = [False, False, False, True] + [False] * 50
+    win = _drive_swa_window(flags, radius=3)
+    assert len(nntr.get_swa_window(win)) == 7
+    flags = [True] + [False] * 50  # best at epoch 0: truncated, not oversized
+    win = _drive_swa_window(flags, radius=3)
+    assert len(nntr.get_swa_window(win)) == 4
+
+
+def test_swa_window_empty_before_first_epoch():
+    win = nntr.make_swa_window(2)
+    assert nntr.get_swa_window(win) == []
+    assert win["best_epoch"] == -1
+
+
 # ------------------------------------------------------------- average_states
 def test_average_states():
     s1 = {"a": jnp.array([1.0, 3.0])}
